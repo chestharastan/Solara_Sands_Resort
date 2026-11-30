@@ -4,22 +4,22 @@
  */
 
 import { RefObject, useEffect, useRef } from 'react';
+import { createScrollFilm } from '../../film/scrollFilm';
 import { getDevice } from '../../lib/device';
 import { sceneState, subscribeScene } from '../../lib/sceneStore';
-import { samplePalette, toCss } from '../../lib/timeline';
-import type { HeroScene } from '../../three/heroScene';
+import { P_HERO_END, samplePalette, toCss } from '../../lib/timeline';
 
 /**
- * Mounts the fixed 3D canvas behind the scene zone.
+ * Mounts the fixed film canvas behind the scene zone (see film/scrollFilm.ts –
+ * scrolling scrubs the arrival film).
  *
- * • Three.js (~160 kB gz) is loaded with a dynamic import, so it is a separate
- *   chunk: the page shell, fonts and copy paint first and the 3D fades in.
- * • A CSS gradient "sky" is always rendered underneath. It is what visitors see
- *   while the chunk loads, and the permanent fallback when WebGL is missing,
- *   blocked, or crashes. It follows the same time-of-day palette.
+ * A CSS gradient "sky" is always rendered underneath. It is what visitors see
+ * until the first frame has loaded, and the permanent fallback if the frames
+ * cannot be fetched. It follows the same time-of-day palette.
  */
 export default function SceneBackdrop({ zoneRef, onReady }: { zoneRef: RefObject<HTMLElement | null>; onReady: () => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const shadeRef = useRef<HTMLDivElement>(null);
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
 
@@ -32,6 +32,8 @@ export default function SceneBackdrop({ zoneRef, onReady }: { zoneRef: RefObject
       el.style.setProperty('--sky-top', toCss(pal.zenith));
       el.style.setProperty('--sky-mid', toCss(pal.horizon));
       el.style.setProperty('--sky-bot', toCss(pal.seaShallow));
+      // The headline's shade (upright screens only, see CSS) leaves with the hero.
+      if (shadeRef.current) shadeRef.current.style.opacity = Math.max(0, 1 - sceneState.progress / (P_HERO_END * 0.85)).toFixed(3);
     };
     paint();
     return subscribeScene(paint);
@@ -42,36 +44,22 @@ export default function SceneBackdrop({ zoneRef, onReady }: { zoneRef: RefObject
     const zone = zoneRef.current;
     if (!container || !zone) return;
 
-    const profile = getDevice();
-    if (!profile.webgl) {
-      readyRef.current();
-      return;
-    }
-
     let disposed = false;
-    let scene: HeroScene | null = null;
-
-    import('../../three/heroScene')
-      .then(({ createHeroScene }) => {
-        if (disposed) return;
-        scene = createHeroScene({ container, zone, profile });
-        return scene.ready.then(() => {
-          if (disposed) return;
-          container.classList.add('is-ready');
-          readyRef.current();
-        });
-      })
-      .catch((err) => {
-        // Context creation can fail on blocklisted GPUs – stay on the CSS sky.
-        console.warn('[Solara] 3D scene unavailable, using CSS sky.', err);
-        if (!disposed) readyRef.current();
-      });
+    const film = createScrollFilm({ container, zone, profile: getDevice() });
+    film.ready.then(() => {
+      if (!disposed) readyRef.current();
+    });
 
     return () => {
       disposed = true;
-      scene?.dispose();
+      film.dispose();
     };
   }, [zoneRef]);
 
-  return <div ref={containerRef} className="scene-backdrop" aria-hidden="true"><div className="sky-fallback" /></div>;
+  return (
+    <div ref={containerRef} className="scene-backdrop" aria-hidden="true">
+      <div className="sky-fallback" />
+      <div ref={shadeRef} className="hero-shade" />
+    </div>
+  );
 }

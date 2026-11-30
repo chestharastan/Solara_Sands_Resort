@@ -10,7 +10,7 @@ export interface Hotel {
   address: string;
   phone: string;
   email: string;
-  /** Optional. Hero is a live 3D scene; this is only used as a social-share / no-WebGL poster. */
+  /** Optional. Hero is a scroll-driven film; this is only used as a social-share poster. */
   hero_image: string;
   tagline: string;
 }

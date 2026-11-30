@@ -4,14 +4,15 @@
  */
 
 /**
- * The scroll "story" – one place that defines how the page maps to the 3D scene.
+ * The scroll "story" – one place that defines how the page maps to the film behind it.
  *
  * The first three sections (Hero → Story → Day chapters) live in a single tall
- * "scene zone". While the visitor scrolls through it a *fixed* WebGL canvas
- * flies the camera around the resort and moves the sun across the sky.
+ * "scene zone". While the visitor scrolls through it a *fixed* canvas scrubs the
+ * arrival film (src/film/scrollFilm.ts) from its first frame to its last, and the
+ * time of day defined below grades it from sunrise to moonlight.
  *
  * Section heights are expressed in viewport heights (vh) and shared between the
- * layout (CSS) and the camera/time maths (JS) so they can never drift apart.
+ * layout (CSS) and the film/time maths (JS) so they can never drift apart.
  * To lengthen a chapter, change the numbers here – nothing else.
  */
 
@@ -46,7 +47,6 @@ export function chapterAt(p: number): number {
 /**
  * `tod` is a normalised day: 0 = deep night before dawn, ~0.15 = sunrise,
  * ~0.48 = noon, ~0.80 = sunset, 1 = night again.
- * (`sunElevation` below defines exactly where the sun is for each value.)
  * Anchors map scroll progress → tod. Between anchors we interpolate linearly.
  */
 const TOD_ANCHORS: Array<[number, number]> = [
@@ -111,7 +111,7 @@ export function clockFromTod(tod: number): { label: string; phase: string } {
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Sky palette (sRGB 0‥1) – shared by the WebGL sky and the no-WebGL fallback  */
+/*  Sky palette (sRGB 0‥1) – paints the CSS sky shown until the film arrives    */
 /* -------------------------------------------------------------------------- */
 
 export type RGB = [number, number, number];
@@ -162,9 +162,34 @@ export function samplePalette(tod: number): Palette {
   return out;
 }
 
-/** Sun elevation (‑1‥1) for a tod. 0 at sunrise/sunset, ~0.9 at noon, negative at night. */
-export function sunElevation(tod: number): number {
-  return Math.sin(((tod - 0.15) / 0.65) * Math.PI) * 0.92 - (tod < 0.15 || tod > 0.8 ? 0.02 : 0);
+/* -------------------------------------------------------------------------- */
+/*  Film grade                                                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The arrival film was shot in soft daylight. To carry it through a whole day it is *multiplied* by
+ * a colour that depends on the time: white leaves the footage untouched (midday), a warm tint reads
+ * as sunrise or golden hour, a dark blue as moonlight. One [tod, colour] pair per key; set every
+ * colour to #ffffff to show the footage exactly as it was shot.
+ */
+const GRADE: Array<[number, RGB]> = [
+  [0.0, hex('#2a3660')], // before dawn (the intro starts near here)
+  [0.17, hex('#ffd9b8')], // sunrise
+  [0.32, hex('#fff6ea')], // morning
+  [0.5, hex('#ffffff')], // midday – as shot
+  [0.66, hex('#fff1dc')], // afternoon
+  [0.8, hex('#ffb98a')], // golden hour
+  [0.92, hex('#96688e')], // dusk
+  [1.0, hex('#3a4b7c')], // moonlight
+];
+
+export function gradeFromTod(tod: number): RGB {
+  const t = Math.min(1, Math.max(0, tod));
+  let i = 1;
+  while (i < GRADE.length - 1 && t > GRADE[i][0]) i++;
+  const [t0, a] = GRADE[i - 1];
+  const [t1, b] = GRADE[i];
+  return mix(a, b, Math.min(1, Math.max(0, (t - t0) / (t1 - t0))));
 }
 
 export const toCss = (c: RGB) => `rgb(${Math.round(c[0] * 255)} ${Math.round(c[1] * 255)} ${Math.round(c[2] * 255)})`;

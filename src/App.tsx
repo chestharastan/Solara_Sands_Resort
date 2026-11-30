@@ -132,18 +132,18 @@ export default function App() {
       />
       <MenuOverlay open={menuOpen} links={LINKS} hotel={hotel} onClose={() => setMenuOpen(false)} onNavigate={go} onStaff={openAdmin} />
 
-      {/* Fixed 3D canvas – visible behind the scene zone only */}
+      {/* Fixed film canvas – visible behind the scene zone only */}
       <SceneBackdrop zoneRef={zoneRef} onReady={onSceneReady} />
 
       <main inert={menuOpen} className="relative z-10">
-        {/* SCENE ZONE: Hero + Story + Day chapters share one scroll-driven 3D scene */}
+        {/* SCENE ZONE: Hero + Story + Day chapters share one scroll-scrubbed film */}
         <div ref={zoneRef} id="scene-zone">
           <Hero hotel={hotel} loaded={loaded} onReserve={() => go('booking')} onExplore={() => go('island')} />
           <Story hotel={hotel} rooms={rooms} reviews={reviews} />
           <Chapters />
         </div>
 
-        {/* From here the sections are opaque and cover the (now paused) canvas */}
+        {/* From here the sections are opaque and cover the (now hidden) canvas */}
         <MarqueeBand />
         <Suites rooms={rooms} amenities={amenities} onReserve={reserveRoom} />
         <Experiences amenities={amenities} />

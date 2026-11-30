@@ -7,9 +7,9 @@ import { todFromProgress } from './timeline';
 
 /**
  * A tiny framework-free store shared by the DOM (HUD clock, chapter UI) and the
- * WebGL scene. It deliberately avoids React state: scroll updates 60×/s and we
+ * scroll film. It deliberately avoids React state: scroll updates 60×/s and we
  * never want that to trigger re-renders. Consumers subscribe and write straight
- * to the DOM or to shader uniforms.
+ * to the DOM or to the canvas.
  */
 
 export const sceneState = {
@@ -17,7 +17,7 @@ export const sceneState = {
   progress: 0,
   /** Time of day 0‥1 (see timeline.ts). Includes the sunrise intro offset. */
   tod: 0.17,
-  /** 0‥1 – eases in once the preloader has finished (sun "rises" into view). */
+  /** 0‥1 – eases in once the preloader has finished (the film brightens from first light to sunrise). */
   intro: 0,
 };
 

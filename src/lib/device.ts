@@ -6,7 +6,7 @@
 /**
  * Device profiling.
  *
- * Everything heavy on this site (WebGL scenes, smooth scroll, backdrop blur,
+ * Everything heavy on this site (the scroll film, the WebGL island, smooth scroll, backdrop blur,
  * shadow maps) is gated by the *tier* computed here, so a mid-range phone and a
  * gaming desktop both get a smooth experience rather than the same one.
  *
@@ -22,6 +22,10 @@ export interface DeviceProfile {
   isTouch: boolean;
   isSmallScreen: boolean;
   reducedMotion: boolean;
+  /** Data-saver is on, or the connection reports itself as 2G/3G – download less. */
+  saveData: boolean;
+  /** Very little memory or very few cores, whatever the GPU can do. */
+  lowPower: boolean;
   webgl: boolean;
   /** Upper bound for renderer.setPixelRatio – the governor can go lower at runtime. */
   maxDpr: number;
@@ -46,25 +50,26 @@ export function detectWebGL(): boolean {
 export function getDevice(): DeviceProfile {
   if (cached) return cached;
 
-  const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean } };
+  const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean; effectiveType?: string } };
   const isTouch = window.matchMedia('(pointer: coarse)').matches;
   const isSmallScreen = window.innerWidth < 820;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const saveData = Boolean(nav.connection?.saveData);
+  const saveData = Boolean(nav.connection?.saveData) || /(^|-)2g$|^3g$/.test(nav.connection?.effectiveType ?? '');
   const cores = nav.hardwareConcurrency ?? 4;
   // Safari/Firefox don't expose deviceMemory – assume a decent desktop, a modest phone.
   const memory = nav.deviceMemory ?? (isTouch ? 4 : 8);
+  const lowPower = memory <= 2 || cores <= 2;
   const webgl = detectWebGL();
 
   let tier: Tier = 'mid';
-  if (reducedMotion || saveData || memory <= 2 || cores <= 2 || !webgl) tier = 'low';
+  if (reducedMotion || saveData || lowPower || !webgl) tier = 'low';
   else if (!isTouch && !isSmallScreen && cores >= 8 && memory >= 8) tier = 'high';
 
   // Never render more pixels than the screen has: cap by the tier AND the display's real density.
   const tierCap = tier === 'high' ? 2 : tier === 'mid' ? (isTouch ? 1.35 : 1.5) : 1;
   const maxDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, tierCap));
 
-  cached = { tier, isTouch, isSmallScreen, reducedMotion, webgl, maxDpr };
+  cached = { tier, isTouch, isSmallScreen, reducedMotion, saveData, lowPower, webgl, maxDpr };
   return cached;
 }
 

@@ -8,8 +8,8 @@ import { sceneState, subscribeScene } from '../../lib/sceneStore';
 import { clockFromTod } from '../../lib/timeline';
 
 /**
- * Live clock + phase of day ("06:05 · Sunrise") that stays in sync with the 3D
- * lighting. Subscribes to the scene store and writes text straight to the DOM,
+ * Live clock + phase of day ("06:05 · Sunrise") that stays in sync with the
+ * film's grade. Subscribes to the scene store and writes text straight to the DOM,
  * so scrolling never re-renders React.
  */
 export default function ClockReadout({ timeClass = '', phaseClass = '', className = '' }: { timeClass?: string; phaseClass?: string; className?: string }) {

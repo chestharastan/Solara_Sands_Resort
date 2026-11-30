@@ -33,7 +33,7 @@
 :root {
   color-scheme: dark;
   --gutter: clamp(1.25rem, 4vw, 3.5rem);
-  /* Painted by SceneBackdrop so the no-WebGL fallback sky follows the time of day. */
+  /* Painted by SceneBackdrop so the sky shown until the film loads follows the time of day. */
   --sky-top: #27386a;
   --sky-mid: #ff9468;
   --sky-bot: #3b6a82;
@@ -264,9 +264,9 @@ body::after {
 }
 
 /* ==========================================================================
-   3D BACKDROP
-   One fixed canvas behind the scene zone. It is hidden (and its render loop
-   stopped) as soon as the zone leaves the viewport.
+   FILM BACKDROP
+   One fixed canvas behind the scene zone, scrubbed by scroll. It is hidden
+   (and stops painting) as soon as the zone leaves the viewport.
    ========================================================================== */
 .scene-backdrop {
   position: fixed;
@@ -289,19 +289,36 @@ body::after {
     radial-gradient(60% 40% at 30% 62%, rgba(255, 220, 170, 0.55), transparent 70%),
     linear-gradient(to bottom, var(--sky-top) 0%, var(--sky-mid) 58%, var(--sky-bot) 100%);
 }
-.hero-canvas {
+/* The canvas is the size of one film frame; `cover` lets the compositor scale it to the screen. */
+.film-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
+  object-fit: cover;
   opacity: 0;
   transition: opacity 1.4s ease;
 }
-.scene-backdrop.is-ready .hero-canvas {
+.scene-backdrop.is-ready .film-canvas {
   opacity: 1;
 }
-/* Legibility scrim over the 3D scene (painted after the canvas, no extra element). */
+/* Upright screens: the hero headline lands on the white beach, so the lower half of the film is
+   shaded while the hero is on screen (SceneBackdrop fades it out as you scroll away). */
+.hero-shade {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(7, 12, 17, 0.72) 0%, rgba(7, 12, 17, 0.5) 40%, transparent 62%);
+}
+@media (max-aspect-ratio: 4/5) {
+  .hero-shade {
+    display: block;
+  }
+}
+/* Legibility scrim over the film (painted after the canvas, no extra element). */
 .scene-backdrop::after {
   content: "";
   position: absolute;

@@ -10,7 +10,7 @@ export default defineConfig(() => {
       'process.env.GOOGLE_MAPS_PLATFORM_KEY': JSON.stringify(process.env.GOOGLE_MAPS_PLATFORM_KEY || '')
     },
     build: {
-      // three.js is ~140 kB gzipped and is only needed once the hero canvas starts – keep it in its own,
+      // three.js is ~140 kB gzipped and is only needed by the island explorer, far down the page – keep it in its own,
       // lazily-loaded chunk so it never blocks first paint. (Staff Portal and Google Maps are lazy too.)
       chunkSizeWarningLimit: 600,
       rollupOptions: {

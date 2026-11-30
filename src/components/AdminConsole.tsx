@@ -356,7 +356,7 @@ export default function AdminConsole({
                     onChange={(e) => setHotelHero(e.target.value)}
                     className="w-full text-stone-900 border border-stone-250 px-3 py-2 rounded-lg outline-hidden text-xs font-mono"
                   />
-                  <span className="text-[10px] text-stone-400 block mt-1">Optional. The landing hero is a live 3D scene; this image is only kept as a social-share / no-WebGL poster.</span>
+                  <span className="text-[10px] text-stone-400 block mt-1">Optional. The landing hero is a scroll-driven film; this image is only kept as a social-share poster.</span>
                 </div>
 
                 <div className="pt-4 border-t border-stone-100 flex justify-end">

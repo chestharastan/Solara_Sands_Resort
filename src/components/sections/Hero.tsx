@@ -13,9 +13,9 @@ import { SplitReveal } from '../ui/Reveal';
 import ClockReadout from '../scene/ClockReadout';
 
 /**
- * Hero – transparent, so the live 3D sunrise shows through.
+ * Hero – transparent, so the film's opening shot (graded as sunrise) shows through.
  * Scrolling away "zooms" the headline towards the viewer while it fades, which
- * sells the camera push-in happening in the WebGL scene behind it.
+ * sells the fly-in happening in the film behind it.
  */
 export default function Hero({ hotel, loaded, onReserve, onExplore }: { hotel: Hotel; loaded: boolean; onReserve: () => void; onExplore: () => void }) {
   const ref = useRef<HTMLElement>(null);
@@ -45,7 +45,7 @@ export default function Hero({ hotel, loaded, onReserve, onExplore }: { hotel: H
           <ClockReadout className="eyebrow flex shrink-0 items-center gap-3 !text-sand" timeClass="!text-sand" phaseClass="!text-sun" />
         </motion.div>
 
-        {/* Everything else lives in the lower "sea" band so the sun and the island stay clear. */}
+        {/* Everything else lives in the lower "sea" band so the resort stays clear. */}
         <motion.div style={{ scale }} className="mt-auto origin-bottom-left will-change-transform">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between lg:gap-10">
             <SplitReveal
