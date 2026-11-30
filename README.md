@@ -56,17 +56,32 @@ Hero, Story and Day chapters share one pinned "scene zone". Behind it sits a fix
 src/lib/timeline.ts          ← the single source of truth: section heights, scroll → time-of-day, the grade
 src/lib/sceneStore.ts        ← tiny store (scroll progress, tod) shared by DOM and canvas – no React re-renders
 src/hooks/useSceneZone       ← page scroll → sceneState.progress
-src/film/scrollFilm.ts       ← frame loading, scroll → frame, grade, on-demand render loop
-src/content/scrollFilm.json  ← frame count and sizes (written by `npm run film`)
-public/media/scroll-film/    ← the frames: wide/ (1280×720) and tall/ (a vertical crop for upright phones)
-scripts/build-scroll-film.mjs
+src/film/scrollFilm.ts       ← cut choice, frame loading, decoding ahead, scroll → frame, grade, render loop
+src/content/scrollFilm.json  ← frame count and cut sizes (written by `npm run film`)
+public/media/scroll-film/    ← the frames, in four cuts (below)
+scripts/build-scroll-film.mjs, scripts/upscale-frames.py
 ```
 
 * **It is an image sequence, not a `<video>`.** Seeking a video from a scroll handler stutters on phones and does not work at all on an iPhone in Low Power Mode. Stills painted to a canvas show the exact frame, instantly, in every browser.
-* **To use a different clip:** `npm run film -- path/to/clip.mp4 --end=222 --focus=0.6`. `--start`/`--end` trim to one continuous shot (the current clip ends in a dissolve to another shot, so it stops at frame 222); `--focus` is the horizontal point of interest, used to crop the phone cut. Requires `ffmpeg`. Commit the regenerated `public/media/scroll-film/` and `src/content/scrollFilm.json`.
+* **Four cuts, one is chosen per screen:**
+
+  | cut | size | format | used on |
+  |---|---|---|---|
+  | `wide` | 1280×720 | WebP | small or low-density landscape screens; data-saver; very weak devices; browsers without AVIF |
+  | `wide-hd` | 2560×1440 | AVIF | laptops, desktops and tablets where the standard cut would be visibly stretched |
+  | `tall` | 432×720 | WebP | upright phones (same fallbacks as `wide`) – a vertical crop, since a phone only sees a slice |
+  | `tall-hd` | 864×1440 | AVIF | upright phones with a high-density screen |
+
+* **Why 2560 px and not 4K.** The source clip is 1280×720; the HD cut is a 2× AI enlargement of it (see below), which is about as much real detail as there is to recover. A 4K sequence would be ~3× the download and decode work of the HD cut for no visible gain from this source – and that extra work is what makes scrubbing lag. With a genuinely higher-resolution clip, raise `HD_WIDTH` in the build script.
+* **To use a different clip:**
+  1. *(720p or 1080p clips only)* enlarge it first: `python3 scripts/upscale-frames.py clip.mp4 upscaled/ --end 222` (Real-ESRGAN on the CPU, ~8 s per frame; setup is in the script's header).
+  2. `npm run film -- "upscaled/%03d.png" --focus=0.6` – or pass a video directly: `npm run film -- clip.mp4 --end=222 --focus=0.6`. The HD cuts are only made when the source is ≥ 1920 px wide.
+
+  `--start`/`--end` trim to one continuous shot (the current clip ends in a dissolve to another shot, so it stops at frame 222); `--focus` is the horizontal point of interest, used to crop the phone cuts. Requires `ffmpeg`. Commit the regenerated `public/media/scroll-film/` and `src/content/scrollFilm.json`.
 * **Time of day is a grade.** The footage is daylight; it is multiplied by a colour that follows the clock – warm at sunrise, untouched at midday, copper at golden hour, blue at night. Edit `GRADE` in `timeline.ts` (all `#ffffff` shows the footage exactly as shot).
+* **Motion between frames.** The clip is 223 frames spread over almost seven screens of scrolling, so one film frame is ~30 px of scroll. The two frames either side of the playhead are cross-faded, which makes the picture glide rather than tick; when scrolling stops it settles on one whole frame, so a still picture is always crisp.
 * **Pacing:** the film runs first frame → last frame across the whole zone. Change `STORY_VH` / `CHAPTERS_VH` in `timeline.ts` to lengthen a section (the film slows down to match).
-* **Loading is progressive.** Every 16th frame first, then every 8th, 4th, 2nd, and finally all of them, always nearest the current scroll position first; missing frames are cross-faded. The page opens after one frame (~50 kB); the full film is ~11 MB on a desktop and ~4 MB on a phone, fetched in the background at low priority and only while the zone is on screen.
+* **Loading is progressive.** Every 16th frame first, then every 8th, 4th, 2nd, and finally all of them, always nearest the current scroll position first. The page opens after one frame; the rest (see sizes printed by `npm run film`) arrives in the background at low priority and only while the zone is on screen. `vercel.json` gives the frames a one-year cache lifetime – their URLs carry a version that changes whenever the film is rebuilt – so a return visit loads them from disk.
 
 ## The island explorer (3D)
 
@@ -83,7 +98,8 @@ src/three/governor.ts    ← adaptive quality (see below)
 ## Performance model
 
 * **Tiers** (`src/lib/device.ts`): `low` (reduced-motion, data-saver, weak hardware), `mid` (most phones/laptops), `high` (capable desktops). They set the island explorer's pixel-ratio cap, particle count, shadows and MSAA. The tier is also exposed as `<html data-tier>` so CSS can drop backdrop-blur and film grain.
-* **The scroll film scales down by itself**: data-saver or a 2G/3G connection loads every 8th frame, very weak hardware every 4th, and they cross-fade. Its canvas is the size of one frame (the compositor scales it up), it repaints only when the frame or grade changes, and only a dozen or so frames around the playhead are held decoded.
+* **The scroll film scales down by itself**: the HD cut is only used where the standard one would look stretched, and never on data-saver or very weak hardware; data-saver or a 2G/3G connection loads every 8th frame, very weak hardware every 4th. Its canvas is the size of one frame (the compositor scales it up) and it repaints only when the picture changes.
+* **The film never decodes an image on the main thread while you scroll.** The frames around the playhead are decoded ahead of time into `ImageBitmap`s (every 2nd, 3rd … frame when scrolling fast) and the canvas paints whatever is ready; only about a dozen frames are held decoded at once.
 * **Pixel ratio** of the island explorer is capped by *both* the tier and the real `devicePixelRatio`.
 * **Adaptive governor** (`src/three/governor.ts`, island explorer): measures real frame times; if slow it lowers the pixel ratio first, then sheds shadows/particles; if fast it slowly recovers.
 * **Nothing renders off-screen**: the film stops painting (and stops fetching frames) when the scene zone leaves the viewport; the island loop stops when it does; both stop when the tab is hidden.

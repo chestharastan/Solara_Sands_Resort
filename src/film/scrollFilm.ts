@@ -24,18 +24,23 @@ import { gradeFromTod } from '../lib/timeline';
  * stills shows the exact frame, instantly, everywhere. Frames are made by `npm run film` (see
  * scripts/build-scroll-film.mjs), which also writes the manifest imported above.
  *
- * Cost control:
- *   • Frames load coarse-to-fine (every 16th, 8th … every frame) and nearest the current scroll
- *     position first, so the film can be scrubbed after a handful of requests and sharpens in the
- *     background. Until a gap is filled its two neighbours are cross-faded.
- *   • Slow connections, weak devices and reduced-motion visitors stop at a coarser level (the last
- *     of those get a few stills that dissolve into one another rather than a moving camera).
- *   • The canvas is the size of a frame – the compositor scales it to the screen – so a repaint is
- *     one small blit. It only repaints when the frame or the grade actually changes, the loop
- *     sleeps when the page is still, and nothing loads or paints once the zone has scrolled away.
- *   • Painting a compressed image decodes it on the main thread (several ms per frame), so the
- *     few frames around the playhead are decoded ahead of time, off the main thread, into
- *     ImageBitmaps. Only that small window is ever held decoded – the rest stay compressed.
+ * How it stays smooth:
+ *   • CUTS. The film exists as a standard cut (1280 px, WebP) and an HD cut (2560 px, AVIF), each
+ *     also as a vertical crop for upright phones. The HD cut is used when the standard one would
+ *     be visibly stretched on this screen – and never on data-saver or very weak devices.
+ *   • LOADING is coarse-to-fine (every 16th frame, 8th … every frame) and nearest the current
+ *     scroll position first, so the film can be scrubbed after a handful of requests and fills in
+ *     in the background.
+ *   • DECODING never happens on the main thread. The frames around the playhead are decoded ahead
+ *     of time into ImageBitmaps (when scrolling fast, every 2nd, 3rd … frame – the ones that will
+ *     actually be shown). Only that small window is ever held decoded; the rest stay compressed.
+ *   • PAINTING uses whatever is decoded: the two frames either side of the playhead are
+ *     cross-faded, so the picture glides between frames instead of stepping from one to the next,
+ *     and gaps (frames still downloading or decoding) are bridged the same way. When scrolling
+ *     stops it settles on one whole frame, so a still picture is always crisp.
+ *   • The canvas is the size of a frame – the compositor scales it to the screen – and it only
+ *     repaints when the picture actually changes. The loop sleeps when the page is still, and
+ *     nothing loads, decodes or paints once the zone has scrolled away.
  */
 
 export interface ScrollFilmOptions {
@@ -50,25 +55,37 @@ export interface ScrollFilm {
   dispose(): void;
 }
 
-type CutName = 'wide' | 'tall';
+type Shape = 'wide' | 'tall';
+type CutName = Shape | `${Shape}-hd`;
 
+interface Cut {
+  dir: string;
+  ext: string;
+  width: number;
+  height: number;
+}
+
+/** The HD cuts are optional: the build script skips them for a small source video. */
+const CUTS = manifest.cuts as Partial<Record<CutName, Cut>>;
 const COUNT = manifest.count;
 const LAST = COUNT - 1;
 
 /** Loading passes, coarsest first. A pass of N asks for every Nth frame. */
 const PASSES = [16, 8, 4, 2, 1];
-/** Upright screens up to this aspect ratio get the narrow "tall" cut (a little slack avoids flip-flopping). */
-const TALL_MAX_ASPECT = (manifest.tall.width / manifest.tall.height) * 1.08;
-/** Neighbouring frames this far apart are cross-faded; closer ones are shown as they are (crisper). */
-const BLEND_MIN_GAP = 2;
-/** How quickly the picture follows the scroll position (1/s). Hides the steps of a mouse wheel. */
-const FOLLOW = 14;
+/** Upright screens up to this aspect ratio get a "tall" cut (a little slack avoids flip-flopping). */
+const TALL_MAX_ASPECT = CUTS.tall ? (CUTS.tall.width / CUTS.tall.height) * 1.08 : 0;
+/** Use the HD cut once the standard one would be enlarged by more than this on the screen. */
+const HD_MIN_STRETCH = 1.3;
+/** How quickly the picture follows the scroll position (1/s). Takes the edge off sudden jumps. */
+const FOLLOW = 18;
 /** After this long without scrolling the picture settles on one whole frame. */
 const REST_MS = 120;
-/** Decoded frames kept behind the playhead (the number kept ahead depends on the device). */
-const DECODED_BEHIND = 3;
 /** Frames decoded at the same time. */
 const MAX_DECODES = 4;
+/** Decoded frames kept behind the playhead (the number kept ahead depends on the cut). */
+const DECODED_BEHIND = 3;
+/** When scrolling fast, decode at most every Nth frame ahead. */
+const MAX_SKIP = 6;
 
 /** How many frames to skip between the ones we download: 1 = the full film. */
 function detailFor(profile: DeviceProfile): number {
@@ -90,8 +107,10 @@ interface Sequence {
   cut: CutName;
   width: number;
   height: number;
-  /** `frames[i]` is set once frame i can be painted. */
+  /** `frames[i]` is set once frame i has been downloaded. */
   frames: Array<HTMLImageElement | null>;
+  /** How many frames have arrived so far. */
+  loaded: number;
   /** Start downloading, or carry on after `canLoad` turned true again. */
   pump(): void;
   stop(): void;
@@ -110,8 +129,8 @@ interface SequenceOptions {
 }
 
 function createSequence({ cut, detail, parallel, focus, canLoad, onSettle }: SequenceOptions): Sequence {
-  const { dir, width, height } = manifest[cut];
-  const url = (i: number) => `${dir}/${String(i).padStart(manifest.digits, '0')}.webp?v=${manifest.version}`;
+  const { dir, ext, width, height } = CUTS[cut]!;
+  const url = (i: number) => `${dir}/${String(i).padStart(manifest.digits, '0')}.${ext}?v=${manifest.version}`;
 
   const state = new Uint8Array(COUNT);
   const frames: Array<HTMLImageElement | null> = new Array(COUNT).fill(null);
@@ -145,6 +164,7 @@ function createSequence({ cut, detail, parallel, focus, canLoad, onSettle }: Seq
     width,
     height,
     frames,
+    loaded: 0,
     pump() {
       while (!stopped && flying.size < parallel && canLoad()) {
         const i = next();
@@ -159,7 +179,10 @@ function createSequence({ cut, detail, parallel, focus, canLoad, onSettle }: Seq
           flying.delete(img);
           img.onload = img.onerror = null;
           state[i] = DONE;
-          if (ok) frames[i] = img;
+          if (ok) {
+            frames[i] = img;
+            seq.loaded++;
+          }
           onSettle(seq, ok);
           seq.pump();
         };
@@ -194,13 +217,14 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   container.appendChild(canvas);
 
   const detail = detailFor(profile);
-  const parallel = profile.isTouch ? 4 : 6;
+  const parallel = profile.isTouch ? 5 : 8;
 
   let disposed = false;
   let visible = true;
   let painted = false; // at least one frame is on screen
+  let hdBroken = false; // this browser cannot show the HD cut's image format
   let seq: Sequence | null = null; // the cut on screen
-  let incoming: Sequence | null = null; // the other cut, loading after the screen was turned
+  let incoming: Sequence | null = null; // another cut, loading after the screen was turned or resized
 
   let markReady: () => void = () => {};
   const ready = new Promise<void>((res) => (markReady = res));
@@ -212,9 +236,11 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   let current = targetFrame(); // the (fractional) frame on screen; eases towards the target
   let lastTarget = current;
   let lastMove = performance.now();
+  let heading = 1; // +1 scrolling down the page (forwards through the film), -1 back up
+  let speed = 0; // frames per display refresh, smoothed
 
-  /** Nearest paintable frames at or below / at or above `pos` (-1 when there is none). */
-  const neighbours = (pos: number): [number, number] => {
+  /** Nearest downloaded frames at or below / at or above `pos` (-1 when there is none). */
+  const loadedAround = (pos: number): [number, number] => {
     const f = seq!.frames;
     let lo = Math.min(LAST, Math.floor(pos));
     while (lo >= 0 && !f[lo]) lo--;
@@ -223,73 +249,106 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     return [lo, hi > LAST ? -1 : hi];
   };
 
-  /** The whole frame the picture should come to rest on. */
+  /** The whole frame the picture should come to rest on (-1 while nothing has been downloaded). */
   const restFrame = (pos: number): number => {
-    const [lo, hi] = neighbours(pos);
-    if (lo < 0) return hi < 0 ? pos : hi;
+    const [lo, hi] = loadedAround(pos);
+    if (lo < 0) return hi;
     if (hi < 0) return lo;
     return pos - lo <= hi - pos ? lo : hi;
   };
 
   /* ---- Decoded frames around the playhead ----------------------------------------------------- */
   const canDecodeAhead = typeof createImageBitmap === 'function';
-  const decodedAhead = profile.isTouch ? 6 : 8;
   const bitmaps = new Map<number, ImageBitmap>();
   const decoding = new Set<number>();
-  const undecodable = new Set<number>();
-  let heading = 1; // +1 scrolling down the page (forwards through the film), -1 back up
-
-  /** Up to `n` paintable frames walking from `from` in direction `dir`. */
-  const walk = (from: number, dir: number, n: number, into: number[]) => {
-    const f = seq!.frames;
-    for (let i = from, found = 0; i >= 0 && i <= LAST && found < n; i += dir) {
-      if (!f[i]) continue;
-      into.push(i);
-      found++;
-    }
-  };
+  /** Frames painted straight from their <img> (decoding ahead is unavailable or failed for them). */
+  const direct = new Set<number>();
+  let decodedAhead = 8;
 
   const releaseDecoded = () => {
     bitmaps.forEach((bmp) => bmp.close());
     bitmaps.clear();
   };
 
+  /** What can be painted without decoding anything: nearest such frames below / above `pos`. */
+  const paintableAround = (pos: number): [number, number] => {
+    if (!canDecodeAhead) return loadedAround(pos);
+    let lo = -1;
+    let hi = -1;
+    const consider = (i: number) => {
+      if (i <= pos && i > lo) lo = i;
+      if (i >= pos && (hi < 0 || i < hi)) hi = i;
+    };
+    bitmaps.forEach((_, i) => consider(i));
+    direct.forEach(consider);
+    return [lo, hi];
+  };
+
   function decodeAhead() {
     if (!canDecodeAhead || !seq) return;
     const owner = seq;
+    const f = owner.frames;
+    // Scrolling fast, only every `skip`-th frame will ever be shown – decode just those.
+    const skip = Math.max(1, Math.min(MAX_SKIP, Math.round(speed)));
     const centre = Math.min(LAST, Math.max(0, Math.round(current)));
 
-    // Drop what the playhead has left behind (generous on both sides, so turning round is free).
-    const keep: number[] = [];
-    walk(centre, 1, decodedAhead + 1, keep);
-    walk(centre - 1, -1, decodedAhead + 1, keep);
-    bitmaps.forEach((bmp, i) => {
-      if (keep.includes(i)) return;
-      bmp.close();
-      bitmaps.delete(i);
-    });
-
-    // Decode what it is about to reach, nearest first.
+    // What the playhead needs, most urgent first: where it will come to rest, then what lies ahead.
     const want: number[] = [];
-    walk(centre, heading, decodedAhead + 1, want);
-    walk(centre - heading, -heading, DECODED_BEHIND, want);
-    want.sort((x, y) => Math.abs(x - current) - Math.abs(y - current));
+    const rest = restFrame(lastTarget);
+    if (rest >= 0) want.push(rest);
+    const collect = (from: number, dir: number, n: number) => {
+      for (let i = from, found = 0; i >= 0 && i <= LAST && found < n; ) {
+        if (!f[i]) {
+          i += dir;
+          continue;
+        }
+        if (!want.includes(i)) want.push(i);
+        found++;
+        i += dir * skip;
+      }
+    };
+    collect(centre, heading, decodedAhead + 1);
+    collect(centre - heading, -heading, DECODED_BEHIND);
+
+    // Make room: drop the decoded frames the playhead has left furthest behind.
+    const room = decodedAhead + DECODED_BEHIND + 3;
+    while (bitmaps.size > room) {
+      let worst = -1;
+      let worstScore = -1;
+      bitmaps.forEach((_, i) => {
+        if (want.includes(i)) return;
+        const ahead = (i - current) * heading;
+        const score = ahead >= 0 ? ahead : -ahead * 1.5; // what is behind goes first
+        if (score > worstScore) {
+          worstScore = score;
+          worst = i;
+        }
+      });
+      if (worst < 0) break;
+      bitmaps.get(worst)!.close();
+      bitmaps.delete(worst);
+    }
+
+    // With nothing decoded yet, do the most urgent frame on its own so it is the first to appear.
+    const limit = bitmaps.size === 0 ? 1 : MAX_DECODES;
     for (const i of want) {
-      if (decoding.size >= MAX_DECODES) break;
-      if (bitmaps.has(i) || decoding.has(i) || undecodable.has(i)) continue;
+      if (decoding.size >= limit) break;
+      if (bitmaps.has(i) || decoding.has(i) || direct.has(i)) continue;
       decoding.add(i);
-      createImageBitmap(owner.frames[i]!).then(
+      createImageBitmap(f[i]!).then(
         (bmp) => {
-          if (disposed || seq !== owner) return bmp.close(); // the screen was turned meanwhile
+          if (disposed || seq !== owner) return bmp.close(); // the cut was swapped meanwhile
           decoding.delete(i);
           if (!visible) return bmp.close();
           bitmaps.set(i, bmp);
-          decodeAhead(); // evicts it again if the playhead has moved on, and starts the next one
+          decodeAhead();
+          wake(); // it may be the frame the picture is waiting for
         },
         () => {
-          if (seq !== owner) return;
+          if (disposed || seq !== owner) return;
           decoding.delete(i);
-          undecodable.add(i); // painted straight from the <img> instead
+          direct.add(i);
+          wake();
         },
       );
     }
@@ -304,20 +363,25 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
 
   function paint() {
     if (!seq) return;
-    const [lo, hi] = neighbours(current);
-    if (lo < 0 && hi < 0) return;
+    const { frames, width, height } = seq;
 
-    let a = lo < 0 ? hi : lo; // base frame
+    let a = -1; // base frame
     let b = -1; // frame faded over it
     let mix = 0;
-    if (lo >= 0 && hi >= 0 && hi !== lo) {
-      const t = (current - lo) / (hi - lo);
-      if (hi - lo < BLEND_MIN_GAP) a = t < 0.5 ? lo : hi;
-      else {
-        mix = Math.round(t * 64) / 64;
-        if (mix >= 1) a = hi;
-        else if (mix > 0) b = hi;
-      }
+    const [lo, hi] = paintableAround(current);
+    if (lo < 0 && hi < 0) {
+      // Nothing is decoded yet (first paint, or just back on screen): show the nearest downloaded
+      // frame straight from its <img> rather than leave the canvas empty.
+      a = restFrame(current);
+      if (a < 0) return;
+    } else if (lo < 0 || hi < 0 || lo === hi) {
+      a = lo < 0 ? hi : lo;
+    } else {
+      // Between two frames: cross-fade by how far the playhead is from each.
+      mix = Math.round(((current - lo) / (hi - lo)) * 64) / 64;
+      a = mix >= 1 ? hi : lo;
+      if (mix > 0 && mix < 1) b = hi;
+      else mix = 0;
     }
 
     const g = gradeFromTod(sceneState.tod);
@@ -331,7 +395,6 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     shownMix = mix;
     shownGrade = grade;
 
-    const { frames, width, height } = seq;
     ctx!.globalAlpha = 1;
     ctx!.drawImage(bitmaps.get(a) ?? frames[a]!, 0, 0, width, height);
     if (b >= 0) {
@@ -363,50 +426,63 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     lastTick = now;
 
     const target = targetFrame();
-    if (target !== lastTarget) {
-      heading = target > lastTarget ? 1 : -1;
+    const moved = target - lastTarget;
+    if (moved !== 0) {
+      heading = moved > 0 ? 1 : -1;
       lastTarget = target;
       lastMove = now;
     }
+    speed += (Math.abs(moved) - speed) * 0.3;
+
     const resting = now - lastMove > REST_MS;
-    const goal = resting && seq ? restFrame(target) : target;
+    const rest = resting && seq ? restFrame(target) : -1;
+    const goal = rest >= 0 ? rest : target;
     current += (goal - current) * (1 - Math.exp(-dt * FOLLOW));
     if (Math.abs(goal - current) < 0.004) current = goal;
 
     paint();
     decodeAhead();
 
-    // Keep going until the picture has come to rest. (The sunrise intro and newly arrived frames
-    // wake the loop again through `wake`.)
+    // Keep going until the picture has come to rest. (The sunrise intro, and frames that finish
+    // downloading or decoding, wake the loop again through `wake`.)
     if (visible && (!resting || current !== goal)) raf = requestAnimationFrame(tick);
     else running = false;
   };
 
-  const wake = () => {
+  function wake() {
     if (running || disposed || !visible) return;
     running = true;
     lastTick = performance.now();
     raf = requestAnimationFrame(tick);
-  };
+  }
 
   /* ---- Cuts --------------------------------------------------------------------------------- */
   const wantedCut = (): CutName => {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    return w / h <= TALL_MAX_ASPECT ? 'tall' : 'wide';
+    const shape: Shape = CUTS.tall && w / h <= TALL_MAX_ASPECT ? 'tall' : 'wide';
+    const standard = CUTS[shape]!;
+    if (!CUTS[`${shape}-hd`] || hdBroken || profile.saveData || profile.lowPower) return shape;
+    // How far the standard frame would be stretched to cover this screen, in real pixels.
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const stretch = Math.max((w * dpr) / standard.width, (h * dpr) / standard.height);
+    return stretch > HD_MIN_STRETCH ? `${shape}-hd` : shape;
   };
 
   const show = (next: Sequence) => {
     seq = next;
     canvas.width = next.width;
     canvas.height = next.height;
-    // When the screen is narrower than the picture, keep the point of interest in view. The tall cut
-    // is already centred on it.
-    canvas.style.objectPosition = next.cut === 'wide' ? `${manifest.focusX * 100}% 50%` : '50% 50%';
+    // When the screen is narrower than the picture, keep the point of interest in view. The tall
+    // cuts are already centred on it.
+    canvas.style.objectPosition = next.cut.startsWith('wide') ? `${manifest.focusX * 100}% 50%` : '50% 50%';
     shownA = shownB = shownGrade = -1; // resizing a canvas clears it
     releaseDecoded(); // they belonged to the other cut
     decoding.clear();
-    undecodable.clear();
+    direct.clear();
+    // Hold fewer of the big frames decoded: an HD frame is four times the memory of a standard one.
+    const big = next.width * next.height > 1.5e6;
+    decodedAhead = big ? (profile.isTouch ? 4 : 5) : profile.isTouch ? 6 : 8;
   };
 
   const mount = (cut: CutName) => {
@@ -419,11 +495,18 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
       onSettle(self, ok) {
         if (disposed) return;
         if (!ok) {
-          if (!painted) markReady(); // the very first frame failed – do not hold the page for it
+          if (self.cut.endsWith('-hd') && self.loaded === 0) {
+            // The very first HD frame failed: most likely a browser without AVIF. Use the standard cut.
+            hdBroken = true;
+            self.stop();
+            if (self === seq) seq = null;
+            if (self === incoming) incoming = null;
+            if (!seq || seq.cut !== wantedCut()) mount(wantedCut());
+          } else if (!painted) markReady(); // no first frame – do not hold the page for it
           return;
         }
         if (self === incoming) {
-          // The screen was turned: swap cuts as soon as the new one has something to show.
+          // Swap cuts as soon as the new one has something to show.
           seq?.stop();
           incoming = null;
           show(self);
@@ -433,7 +516,9 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     });
     if (seq) incoming = next;
     else show(next);
-    next.pump();
+    // Start fetching once the page has measured where it is scrolled to (a reload half-way down
+    // should fetch the frames around that point first, not the opening shot).
+    queueMicrotask(() => next.pump());
   };
 
   const onResize = () => {
@@ -450,7 +535,8 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   const unsubscribe = subscribeScene(wake);
   window.addEventListener('resize', onResize);
 
-  // Off screen: hide the layer, stop painting, and hold back any frames not yet requested.
+  // Off screen: hide the layer, stop painting, free the decoded frames, and hold back any frames
+  // not yet requested.
   const io = new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
     container.classList.toggle('is-hidden', !visible);

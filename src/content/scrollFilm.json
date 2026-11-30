@@ -3,14 +3,18 @@
   "count": 223,
   "digits": 3,
   "focusX": 0.6,
-  "wide": {
-    "dir": "/media/scroll-film/wide",
-    "width": 1280,
-    "height": 720
-  },
-  "tall": {
-    "dir": "/media/scroll-film/tall",
-    "width": 432,
-    "height": 720
+  "cuts": {
+    "wide": {
+      "dir": "/media/scroll-film/wide",
+      "ext": "webp",
+      "width": 1280,
+      "height": 720
+    },
+    "tall": {
+      "dir": "/media/scroll-film/tall",
+      "ext": "webp",
+      "width": 432,
+      "height": 720
+    }
   }
 }
