@@ -96,9 +96,11 @@ function cutPair(suffix, width, format) {
   // `format=rgb24` makes ffmpeg do the YUV→RGB conversion with the source's own colour matrix, so
   // the stills match what a browser would show for the video.
   const base = `select='between(n\\,${start}\\,${last})',scale=${w}:${h}:flags=lanczos,format=rgb24`;
+  // `crop` is where the cut sits inside the full frame (x, y, width, height as fractions of it) –
+  // the player needs it to line the measured motion of the scene up with a cropped cut.
   return [
-    { name: `wide${suffix}`, filter: base, width: w, height: h, format },
-    { name: `tall${suffix}`, filter: `${base},crop=${tallW}:${h}:${tallX}:0`, width: tallW, height: h, format },
+    { name: `wide${suffix}`, filter: base, width: w, height: h, format, crop: [0, 0, 1, 1] },
+    { name: `tall${suffix}`, filter: `${base},crop=${tallW}:${h}:${tallX}:0`, width: tallW, height: h, format, crop: [tallX / w, 0, tallW / w, 1] },
   ];
 }
 
@@ -168,8 +170,9 @@ for (const cut of cuts) {
   }
   const bytes = files.reduce((sum, f) => sum + statSync(join(dir, f)).size, 0);
   console.log(`  ${(bytes / 1e6).toFixed(1)} MB, ~${Math.round(bytes / count / 1000)} kB per frame`);
-  manifest.cuts[cut.name] = { dir: `/media/scroll-film/${cut.name}`, ext: cut.format, width: cut.width, height: cut.height };
+  manifest.cuts[cut.name] = { dir: `/media/scroll-film/${cut.name}`, ext: cut.format, width: cut.width, height: cut.height, crop: cut.crop };
 }
 
 writeFileSync(MANIFEST, `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`Wrote ${MANIFEST}`);
+console.log('Next: python3 scripts/build-film-flow.py  (measures the motion between frames, for smooth scrubbing)');

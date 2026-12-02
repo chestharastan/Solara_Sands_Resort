@@ -7,6 +7,7 @@ import manifest from '../content/scrollFilm.json';
 import type { DeviceProfile } from '../lib/device';
 import { sceneState, subscribeScene } from '../lib/sceneStore';
 import { gradeFromTod } from '../lib/timeline';
+import { MAX_CHAIN, createRenderer, type FlowAtlas, type FrameSource, type Rect } from './renderers';
 
 /**
  * THE SCROLL FILM
@@ -32,15 +33,19 @@ import { gradeFromTod } from '../lib/timeline';
  *     scroll position first, so the film can be scrubbed after a handful of requests and fills in
  *     in the background.
  *   • DECODING never happens on the main thread. The frames around the playhead are decoded ahead
- *     of time into ImageBitmaps (when scrolling fast, every 2nd, 3rd … frame – the ones that will
- *     actually be shown). Only that small window is ever held decoded; the rest stay compressed.
- *   • PAINTING uses whatever is decoded: the two frames either side of the playhead are
- *     cross-faded, so the picture glides between frames instead of stepping from one to the next,
- *     and gaps (frames still downloading or decoding) are bridged the same way. When scrolling
- *     stops it settles on one whole frame, so a still picture is always crisp.
+ *     of time (when scrolling fast, every 2nd, 3rd … frame – the ones that will actually be
+ *     shown) and handed to the renderer. Only that small window is ever held decoded.
+ *   • IN BETWEEN FRAMES the picture is not simply the nearest frame (a judder) or two frames laid
+ *     over each other (a double image): the renderer moves both neighbours along the measured
+ *     motion of the scene until they meet at the playhead – see renderers.ts. Frames that are
+ *     still downloading are bridged the same way. When scrolling stops the picture settles on one
+ *     real frame.
  *   • The canvas is the size of a frame – the compositor scales it to the screen – and it only
  *     repaints when the picture actually changes. The loop sleeps when the page is still, and
  *     nothing loads, decodes or paints once the zone has scrolled away.
+ *
+ * Diagnosis: add `?film=debug` to the address for a live read-out (frame rate, cut, renderer, GPU).
+ * `?film=sd` forces the standard cut and `?film=2d` the cross-fade renderer; combine with commas.
  */
 
 export interface ScrollFilmOptions {
@@ -63,10 +68,16 @@ interface Cut {
   ext: string;
   width: number;
   height: number;
+  /** Where this cut sits inside the full frame (the tall cuts are a slice of it). */
+  crop?: number[];
 }
 
 /** The HD cuts are optional: the build script skips them for a small source video. */
 const CUTS = manifest.cuts as Partial<Record<CutName, Cut>>;
+/** Motion between frames – optional too (scripts/build-film-flow.py). */
+const FLOW = (manifest as { flow?: FlowAtlas }).flow;
+/** `?film=debug,sd,2d,webgl` – switches for diagnosing a slow or soft picture on a real device. */
+const SWITCHES = new Set((new URLSearchParams(window.location.search).get('film') ?? '').split(',').filter(Boolean));
 const COUNT = manifest.count;
 const LAST = COUNT - 1;
 
@@ -76,8 +87,10 @@ const PASSES = [16, 8, 4, 2, 1];
 const TALL_MAX_ASPECT = CUTS.tall ? (CUTS.tall.width / CUTS.tall.height) * 1.08 : 0;
 /** Use the HD cut once the standard one would be enlarged by more than this on the screen. */
 const HD_MIN_STRETCH = 1.3;
-/** How quickly the picture follows the scroll position (1/s). Takes the edge off sudden jumps. */
-const FOLLOW = 18;
+/** The picture follows the scroll exactly, except for a jump of more than this many frames … */
+const JUMP = 4;
+/** … which it glides through at this rate (1/s), as it does when settling on a frame. */
+const GLIDE = 22;
 /** After this long without scrolling the picture settles on one whole frame. */
 const REST_MS = 120;
 /** Frames decoded at the same time. */
@@ -212,32 +225,51 @@ function createSequence({ cut, detail, parallel, focus, canLoad, onSettle }: Seq
 }
 
 /* ---------------------------------------------------------------------------------------------
- *  The film: canvas, scroll → frame, grade, and the on-demand render loop.
+ *  The film: scroll → frame, decoding ahead, grade, and the on-demand render loop.
  * ------------------------------------------------------------------------------------------- */
 
 export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions): ScrollFilm {
-  const canvas = document.createElement('canvas');
-  canvas.className = 'film-canvas';
-  canvas.setAttribute('aria-hidden', 'true');
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) return { ready: Promise.resolve(), dispose() {} }; // the CSS sky stays
+  let disposed = false;
+  let visible = true;
+  let painted = false; // at least one frame is on screen
+
+  /** Frames handed to the renderer, by film index. */
+  const decoded = new Map<number, unknown>();
+  const decoding = new Set<number>();
+
+  const renderer = createRenderer({
+    className: 'film-canvas',
+    flow: FLOW,
+    force: SWITCHES.has('2d') ? '2d' : SWITCHES.has('webgl') ? 'webgl' : undefined,
+    onReset() {
+      decoded.clear(); // the GPU dropped them
+      decoding.clear();
+      shownA = -1;
+      wake();
+    },
+    onChange() {
+      shownA = -1;
+      wake();
+    },
+  });
+  if (!renderer) return { ready: Promise.resolve(), dispose() {} }; // the CSS sky stays
+  const canvas = renderer.canvas;
   container.appendChild(canvas);
 
   const detail = detailFor(profile);
   const parallel = profile.isTouch ? 5 : 8;
 
-  let disposed = false;
-  let visible = true;
-  let painted = false; // at least one frame is on screen
   // True once HD is ruled out here: the browser cannot show its image format, or it proved too heavy.
-  let hdBroken = false;
+  let hdBroken = SWITCHES.has('sd');
   try {
-    hdBroken = sessionStorage.getItem(HD_OFF_KEY) === '1';
+    hdBroken ||= sessionStorage.getItem(HD_OFF_KEY) === '1';
   } catch {
     // Storage can be blocked (private mode, sandboxed frames) – then we simply find out again.
   }
-  const giveUpHd = () => {
+  let hdVerdict = '';
+  const giveUpHd = (why: string) => {
     hdBroken = true;
+    hdVerdict = why;
     try {
       sessionStorage.setItem(HD_OFF_KEY, '1');
     } catch {
@@ -251,10 +283,11 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   const ready = new Promise<void>((res) => (markReady = res));
   // Never keep the preloader waiting on a slow or broken image.
   const readyTimer = window.setTimeout(() => markReady(), 6000);
+  let firstPaintAt = 0;
 
   /* ---- Scroll → frame --------------------------------------------------------------------- */
   const targetFrame = () => sceneState.progress * LAST;
-  let current = targetFrame(); // the (fractional) frame on screen; eases towards the target
+  let current = targetFrame(); // the (fractional) frame on screen
   let lastTarget = current;
   let lastMove = performance.now();
   let heading = 1; // +1 scrolling down the page (forwards through the film), -1 back up
@@ -279,37 +312,30 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   };
 
   /* ---- Decoded frames around the playhead ----------------------------------------------------- */
-  const canDecodeAhead = typeof createImageBitmap === 'function';
-  const bitmaps = new Map<number, ImageBitmap>();
-  const decoding = new Set<number>();
-  /** Frames painted straight from their <img> (decoding ahead is unavailable or failed for them). */
-  const direct = new Set<number>();
+  const canDecodeOffThread = typeof createImageBitmap === 'function';
   let decodedAhead = 8;
-  // How long a frame takes to decode here (smoothed) – the measure of whether HD is affordable.
+  // How long a frame takes to decode here (smoothed) – one measure of whether HD is affordable.
   let decodeMs = 0;
   let decodeSamples = 0;
 
   const releaseDecoded = () => {
-    bitmaps.forEach((bmp) => bmp.close());
-    bitmaps.clear();
+    decoded.forEach((frame) => renderer.release(frame));
+    decoded.clear();
   };
 
-  /** What can be painted without decoding anything: nearest such frames below / above `pos`. */
-  const paintableAround = (pos: number): [number, number] => {
-    if (!canDecodeAhead) return loadedAround(pos);
+  /** Nearest decoded frames at or below / at or above `pos` (-1 when there is none). */
+  const decodedAround = (pos: number): [number, number] => {
     let lo = -1;
     let hi = -1;
-    const consider = (i: number) => {
+    decoded.forEach((_, i) => {
       if (i <= pos && i > lo) lo = i;
       if (i >= pos && (hi < 0 || i < hi)) hi = i;
-    };
-    bitmaps.forEach((_, i) => consider(i));
-    direct.forEach(consider);
+    });
     return [lo, hi];
   };
 
   function decodeAhead() {
-    if (!canDecodeAhead || !seq) return;
+    if (!seq) return;
     const owner = seq;
     const f = owner.frames;
     // Scrolling fast, only every `skip`-th frame will ever be shown – decode just those.
@@ -336,10 +362,10 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
 
     // Make room: drop the decoded frames the playhead has left furthest behind.
     const room = decodedAhead + DECODED_BEHIND + 3;
-    while (bitmaps.size > room) {
+    while (decoded.size > room) {
       let worst = -1;
       let worstScore = -1;
-      bitmaps.forEach((_, i) => {
+      decoded.forEach((_, i) => {
         if (want.includes(i)) return;
         const ahead = (i - current) * heading;
         const score = ahead >= 0 ? ahead : -ahead * 1.5; // what is behind goes first
@@ -349,40 +375,41 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
         }
       });
       if (worst < 0) break;
-      bitmaps.get(worst)!.close();
-      bitmaps.delete(worst);
+      renderer.release(decoded.get(worst));
+      decoded.delete(worst);
     }
 
     // With nothing decoded yet, do the most urgent frame on its own so it is the first to appear.
-    const limit = bitmaps.size === 0 ? 1 : MAX_DECODES;
+    const limit = decoded.size === 0 ? 1 : MAX_DECODES;
     for (const i of want) {
       if (decoding.size >= limit) break;
-      if (bitmaps.has(i) || decoding.has(i) || direct.has(i)) continue;
+      if (decoded.has(i) || decoding.has(i)) continue;
       decoding.add(i);
       const began = performance.now();
-      createImageBitmap(f[i]!).then(
-        (bmp) => {
-          if (disposed || seq !== owner) return bmp.close(); // the cut was swapped meanwhile
-          decoding.delete(i);
-          if (!visible) return bmp.close();
-          bitmaps.set(i, bmp);
+      const keep = (source: FrameSource, timed: boolean) => {
+        if (disposed || seq !== owner) return closeSource(source); // the cut was swapped meanwhile
+        decoding.delete(i);
+        if (!visible) return closeSource(source);
+        // (If the renderer cannot take a decoded bitmap, it may still take the <img> it came from.)
+        const frame = renderer.store(source) ?? (source === f[i] ? null : renderer.store(f[i]!));
+        if (!frame) return closeSource(source);
+        decoded.set(i, frame);
+        if (timed) {
           decodeMs += (performance.now() - began - decodeMs) / Math.min(++decodeSamples, 12);
           if (decodeSamples >= 12 && decodeMs > HD_SLOW_DECODE_MS && owner.cut.endsWith('-hd')) {
             // This machine cannot decode HD frames fast enough to follow the scroll. A soft picture
             // that keeps up beats a sharp one that trails behind.
-            giveUpHd();
+            giveUpHd(`HD frames took ${Math.round(decodeMs)} ms to decode`);
             return onResize();
           }
-          decodeAhead();
-          wake(); // it may be the frame the picture is waiting for
-        },
-        () => {
-          if (disposed || seq !== owner) return;
-          decoding.delete(i);
-          direct.add(i);
-          wake();
-        },
-      );
+        }
+        decodeAhead();
+        wake(); // it may be the frame the picture is waiting for
+      };
+      // Without createImageBitmap (very old browsers) the <img> itself is handed over: it then
+      // decodes on the main thread, once.
+      if (canDecodeOffThread) createImageBitmap(f[i]!).then((bmp) => keep(bmp, true), () => keep(f[i]!, false));
+      else Promise.resolve().then(() => keep(f[i]!, false));
     }
   }
 
@@ -395,69 +422,44 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
 
   function paint() {
     if (!seq) return;
-    const { frames, width, height } = seq;
+    const [lo, hi] = decodedAround(current);
+    if (lo < 0 && hi < 0) return; // nothing decoded yet – the first frame is a few milliseconds away
 
-    let a = -1; // base frame
-    let b = -1; // frame faded over it
+    let a = lo < 0 ? hi : lo; // base frame
+    let b = -1; // the frame the picture is on its way to
     let mix = 0;
-    const [lo, hi] = paintableAround(current);
-    if (lo < 0 && hi < 0) {
-      // Nothing is decoded yet (first paint, or just back on screen): show the nearest downloaded
-      // frame straight from its <img> rather than leave the canvas empty.
-      a = restFrame(current);
-      if (a < 0) return;
-    } else if (lo < 0 || hi < 0 || lo === hi) {
-      a = lo < 0 ? hi : lo;
-    } else {
-      // Between two frames: cross-fade by how far the playhead is from each.
-      mix = Math.round(((current - lo) / (hi - lo)) * 64) / 64;
-      a = mix >= 1 ? hi : lo;
+    if (lo >= 0 && hi >= 0 && hi !== lo) {
+      mix = Math.round(((current - lo) / (hi - lo)) * 256) / 256;
+      if (mix >= 1) a = hi;
       if (mix > 0 && mix < 1) b = hi;
       else mix = 0;
     }
 
-    const g = gradeFromTod(sceneState.tod);
-    const r8 = Math.round(g[0] * 255);
-    const g8 = Math.round(g[1] * 255);
-    const b8 = Math.round(g[2] * 255);
-    const grade = (r8 << 16) | (g8 << 8) | b8;
-    if (a === shownA && b === shownB && mix === shownMix && grade === shownGrade) return;
+    const grade = gradeFromTod(sceneState.tod);
+    const gradeKey = (Math.round(grade[0] * 255) << 16) | (Math.round(grade[1] * 255) << 8) | Math.round(grade[2] * 255);
+    if (a === shownA && b === shownB && mix === shownMix && gradeKey === shownGrade) return;
     shownA = a;
     shownB = b;
     shownMix = mix;
-    shownGrade = grade;
+    shownGrade = gradeKey;
 
-    ctx!.globalAlpha = 1;
-    ctx!.drawImage(bitmaps.get(a) ?? frames[a]!, 0, 0, width, height);
-    if (b >= 0) {
-      ctx!.globalAlpha = mix;
-      ctx!.drawImage(bitmaps.get(b) ?? frames[b]!, 0, 0, width, height);
-      ctx!.globalAlpha = 1;
-    }
-    if (grade !== 0xffffff) {
-      ctx!.globalCompositeOperation = 'multiply';
-      ctx!.fillStyle = `rgb(${r8} ${g8} ${b8})`;
-      ctx!.fillRect(0, 0, width, height);
-      ctx!.globalCompositeOperation = 'source-over';
-    }
+    renderer.draw(decoded.get(a), b >= 0 ? decoded.get(b) : null, mix, a, b >= 0 ? b - a : 0, grade);
 
     if (!painted) {
       painted = true;
+      firstPaintAt = performance.now();
       container.classList.add('is-ready'); // fades the canvas in over the CSS sky
-      markReady();
     }
+    offBy = b >= 0 ? 0 : Math.abs(current - a);
+  }
 
-    if (import.meta.env.DEV) {
-      // Development only: lets a test see how closely the picture follows the scroll.
-      const stats = ((window as unknown as { __film?: Record<string, number | string> }).__film ??= { paints: 0, direct: 0, offSum: 0, offMax: 0 });
-      const off = b >= 0 ? 0 : Math.abs(current - a);
-      stats.paints = (stats.paints as number) + 1;
-      if (!bitmaps.has(a)) stats.direct = (stats.direct as number) + 1;
-      stats.offSum = (stats.offSum as number) + off;
-      stats.offMax = Math.max(stats.offMax as number, off);
-      stats.decodeMs = Math.round(decodeMs);
-      stats.cut = seq.cut;
-    }
+  /** The page may open once the film can be scrubbed without long leaps: the first frame is up and
+   *  the coarse passes are in (or have had their chance). */
+  function maybeReady() {
+    if (!painted || !seq) return;
+    const coarse = Math.ceil(COUNT / Math.max(detail, MAX_CHAIN));
+    if (seq.loaded >= coarse || performance.now() - firstPaintAt > 2500) markReady();
+    else window.setTimeout(maybeReady, 120);
   }
 
   /* ---- Render loop (runs only while something is changing) ---------------------------------- */
@@ -468,6 +470,10 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   let paceSum = 0;
   let paceTicks = 0;
   let slowSpells = 0;
+  // For the debug read-out.
+  let offBy = 0;
+  let fps = 0;
+  let worstFrame = 0;
 
   const tick = (now: number) => {
     const dt = Math.min(0.1, (now - lastTick) / 1000);
@@ -482,25 +488,33 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     }
     speed += (Math.abs(moved) - speed) * 0.3;
 
-    // Is the page keeping up? Judge only frames in which the film actually moved, a spell at a time;
-    // two slow spells in a row and HD is not worth it on this machine.
-    if (moved !== 0 && dt > 0 && seq?.cut.endsWith('-hd')) {
-      paceSum += dt;
-      if (++paceTicks === 40) {
-        slowSpells = paceSum / paceTicks > HD_SLOW_FRAME_MS / 1000 ? slowSpells + 1 : 0;
-        paceSum = paceTicks = 0;
-        if (slowSpells === 2) {
-          slowSpells = 0;
-          giveUpHd();
-          onResize();
+    if (moved !== 0 && dt > 0) {
+      fps += (1 / dt - fps) * 0.1;
+      worstFrame = Math.max(worstFrame * 0.995, dt * 1000);
+      // Is the page keeping up? Judge only frames in which the film actually moved, a spell at a
+      // time; two slow spells in a row and HD is not worth it on this machine.
+      if (seq?.cut.endsWith('-hd')) {
+        paceSum += dt;
+        if (++paceTicks === 40) {
+          const average = (paceSum / paceTicks) * 1000;
+          slowSpells = average > HD_SLOW_FRAME_MS ? slowSpells + 1 : 0;
+          paceSum = paceTicks = 0;
+          if (slowSpells === 2) {
+            slowSpells = 0;
+            giveUpHd(`only ${Math.round(1000 / average)} frames a second while scrubbing HD`);
+            onResize();
+          }
         }
       }
     }
 
-    const resting = now - lastMove > REST_MS;
+    // While scrolling the picture is locked to the page; a sudden leap (a key press, a jump link) is
+    // glided through instead, and when scrolling stops it settles on one real frame.
+    const resting = now - lastMove > REST_MS && !HOLD();
     const rest = resting && seq ? restFrame(target) : -1;
     const goal = rest >= 0 ? rest : target;
-    current += (goal - current) * (1 - Math.exp(-dt * FOLLOW));
+    if (!resting && Math.abs(goal - current) <= JUMP) current = goal;
+    else current += (goal - current) * (1 - Math.exp(-dt * GLIDE));
     if (Math.abs(goal - current) < 0.004) current = goal;
 
     paint();
@@ -525,7 +539,8 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     const h = container.clientHeight || window.innerHeight;
     const shape: Shape = CUTS.tall && w / h <= TALL_MAX_ASPECT ? 'tall' : 'wide';
     const standard = CUTS[shape]!;
-    if (!CUTS[`${shape}-hd`] || hdBroken || profile.saveData || profile.lowPower) return shape;
+    const hd = CUTS[`${shape}-hd`];
+    if (!hd || hdBroken || profile.saveData || profile.lowPower || Math.max(hd.width, hd.height) > renderer.maxSize) return shape;
     // How far the standard frame would be stretched to cover this screen, in real pixels.
     const dpr = Math.min(3, window.devicePixelRatio || 1);
     const stretch = Math.max((w * dpr) / standard.width, (h * dpr) / standard.height);
@@ -533,16 +548,14 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   };
 
   const show = (next: Sequence) => {
+    releaseDecoded(); // they belonged to the other cut
+    decoding.clear();
     seq = next;
-    canvas.width = next.width;
-    canvas.height = next.height;
+    renderer.resize(next.width, next.height, (CUTS[next.cut]!.crop ?? [0, 0, 1, 1]) as Rect);
     // When the screen is narrower than the picture, keep the point of interest in view. The tall
     // cuts are already centred on it.
     canvas.style.objectPosition = next.cut.startsWith('wide') ? `${manifest.focusX * 100}% 50%` : '50% 50%';
     shownA = shownB = shownGrade = -1; // resizing a canvas clears it
-    releaseDecoded(); // they belonged to the other cut
-    decoding.clear();
-    direct.clear();
     decodeMs = decodeSamples = 0;
     // Hold fewer of the big frames decoded: an HD frame is four times the memory of a standard one.
     const big = next.width * next.height > 1.5e6;
@@ -561,7 +574,7 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
         if (!ok) {
           if (self.cut.endsWith('-hd') && self.loaded === 0) {
             // The very first HD frame failed: most likely a browser without AVIF. Use the standard cut.
-            giveUpHd();
+            giveUpHd('this browser could not load the HD frames');
             self.stop();
             if (self === seq) seq = null;
             if (self === incoming) incoming = null;
@@ -599,6 +612,11 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   mount(wantedCut());
   const unsubscribe = subscribeScene(wake);
   window.addEventListener('resize', onResize);
+  const readyPoll = window.setInterval(() => {
+    if (!painted) return;
+    window.clearInterval(readyPoll);
+    maybeReady();
+  }, 60);
 
   // Off screen: hide the layer, stop painting, free the decoded frames, and hold back any frames
   // not yet requested.
@@ -606,11 +624,48 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     visible = entry.isIntersecting;
     container.classList.toggle('is-hidden', !visible);
     if (!visible) return releaseDecoded();
+    shownA = -1;
     seq?.pump();
     incoming?.pump();
     wake();
   });
   io.observe(zone);
+
+  /* ---- Debug read-out (?film=debug) ----------------------------------------------------------- */
+  let readout: HTMLElement | null = null;
+  let readoutTimer = 0;
+  if (SWITCHES.has('debug')) {
+    readout = document.createElement('pre');
+    readout.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99;margin:0;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.82);color:#9f9;font:11px/1.45 ui-monospace,Menlo,monospace;pointer-events:none;white-space:pre';
+    document.body.appendChild(readout);
+    readoutTimer = window.setInterval(() => {
+      if (!readout) return;
+      readout.textContent = [
+        `film      ${seq ? `${seq.cut} ${seq.width}x${seq.height}` : '-'}${incoming ? ` (→ ${incoming.cut})` : ''}`,
+        `renderer  ${renderer.describe()}`,
+        `frames    ${seq?.loaded ?? 0}/${COUNT} downloaded · ${decoded.size} decoded · decode ${Math.round(decodeMs)} ms`,
+        `scrub     ${Math.round(fps)} fps while scrolling · worst frame ${Math.round(worstFrame)} ms · off by ${offBy.toFixed(1)}`,
+        `screen    ${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio}x · touch ${profile.isTouch} · reduced motion ${profile.reducedMotion}`,
+        `hd        ${hdBroken ? `off – ${hdVerdict || 'switched off earlier in this tab'}` : 'allowed'}`,
+      ].join('\n');
+    }, 400);
+  }
+
+  if (import.meta.env.DEV) {
+    // Development only: lets a test see how the film is doing.
+    (window as unknown as { __film?: () => Record<string, unknown> }).__film = () => ({
+      cut: seq?.cut,
+      renderer: renderer.describe(),
+      loaded: seq?.loaded,
+      decoded: decoded.size,
+      decodeMs: Math.round(decodeMs),
+      current,
+      shown: [shownA, shownB, shownMix],
+      offBy,
+      fps: Math.round(fps),
+      hd: hdBroken ? hdVerdict || 'off' : 'allowed',
+    });
+  }
 
   return {
     ready,
@@ -618,14 +673,24 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
       disposed = true;
       cancelAnimationFrame(raf);
       window.clearTimeout(readyTimer);
+      window.clearInterval(readyPoll);
+      window.clearInterval(readoutTimer);
+      readout?.remove();
       unsubscribe();
       io.disconnect();
       window.removeEventListener('resize', onResize);
       seq?.stop();
       incoming?.stop();
       releaseDecoded();
-      canvas.remove();
+      renderer.dispose();
       container.classList.remove('is-ready', 'is-hidden');
     },
   };
 }
+
+function closeSource(source: FrameSource) {
+  if (typeof ImageBitmap !== 'undefined' && source instanceof ImageBitmap) source.close();
+}
+
+/** Development only: `window.__filmHold = true` keeps the picture between frames instead of settling. */
+const HOLD = () => import.meta.env.DEV && Boolean((window as unknown as { __filmHold?: boolean }).__filmHold);

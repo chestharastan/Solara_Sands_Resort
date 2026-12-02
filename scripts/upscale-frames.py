@@ -8,6 +8,7 @@ and writes them as PNGs that scripts/build-scroll-film.mjs can read directly:
 
     python3 scripts/upscale-frames.py clip.mp4 upscaled/ --end 222
     npm run film -- "upscaled/%03d.png" --focus=0.6
+    python3 scripts/build-film-flow.py
 
 Setup (once):
 

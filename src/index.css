@@ -252,8 +252,10 @@ body::after {
   backdrop-filter: blur(16px) saturate(1.25);
 }
 [data-tier="low"] .glass,
-[data-touch="true"] .glass {
-  /* Backdrop blur re-composites every frame over the canvas – drop it on weak GPUs. */
+[data-touch="true"] .glass,
+#scene-zone .glass {
+  /* Backdrop blur is re-computed for every frame of whatever moves behind it. Over the film that is
+     every frame of a scroll, on every device – and on weak GPUs it is too much anywhere. */
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: rgba(10, 16, 22, 0.84);

@@ -59,7 +59,7 @@ export default function Story({ hotel, rooms, reviews }: { hotel: Hotel; rooms: 
             <span className="h-px w-10 bg-sun" /> 01 — The idea
           </p>
 
-          <p className="text-[clamp(1.75rem,5.2vw,5rem)] font-medium leading-[1.06] tracking-[-0.035em] [text-shadow:0_2px_30px_rgba(7,12,17,0.45)]">
+          <p className="text-[clamp(1.75rem,5.2vw,5rem)] font-medium leading-[1.06] tracking-[-0.035em]">
             {tokens.map((t, i) => (
               <span
                 key={i}

@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { motion, useMotionValueEvent, useScroll } from 'motion/react';
 import { ArrowUpRight } from 'lucide-react';
 
-/** Floating glass capsule. Slides away while reading downwards, returns on any upward scroll. */
+/** Floating bar – just the mark and two buttons, no backing strip. Slides away while reading downwards, returns on any upward scroll. */
 export default function Nav({
   name,
   loaded,
@@ -40,8 +40,8 @@ export default function Nav({
       animate={{ y: loaded && (!hidden || menuOpen) ? 0 : -120, opacity: loaded ? 1 : 0 }}
       transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
     >
-      <nav aria-label="Primary" className="glass mx-auto flex max-w-[110rem] items-center justify-between rounded-full py-2 pl-2 pr-2 md:pl-3">
-        <button onClick={onHome} aria-label={`${name} – back to top`} className="flex items-center gap-2.5 rounded-full pr-3 text-left">
+      <nav aria-label="Primary" className="mx-auto flex max-w-[110rem] items-center justify-between py-2">
+        <button onClick={onHome} aria-label={`${name} – back to top`} className="flex items-center gap-2.5 rounded-full pr-3 text-left [text-shadow:0_1px_10px_rgba(7,12,17,0.65)]">
           <span className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-sun to-ember text-ink" aria-hidden>
             <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
               <circle cx="12" cy="13" r="4.2" />
@@ -51,7 +51,7 @@ export default function Nav({
           <span className="leading-none max-[439px]:hidden">
             <span className="block whitespace-nowrap text-[0.78rem] font-semibold uppercase tracking-[0.12em] sm:hidden">{name.replace(/\s+(resort|hotel)$/i, '')}</span>
             <span className="hidden whitespace-nowrap text-[0.8rem] font-semibold uppercase tracking-[0.12em] sm:block">{name}</span>
-            <span className="eyebrow mt-1 hidden sm:block">Private shore · Est. 2026</span>
+            <span className="eyebrow mt-1 hidden !text-sand/80 sm:block">Private shore · Est. 2026</span>
           </span>
         </button>
 
@@ -66,7 +66,7 @@ export default function Nav({
             onClick={onToggleMenu}
             aria-expanded={menuOpen}
             aria-controls="site-menu"
-            className="flex items-center gap-2.5 rounded-full border border-sand/20 px-4 py-2.5 text-[0.72rem] font-semibold uppercase tracking-[0.1em] transition-colors hover:bg-sand hover:text-ink"
+            className="flex items-center gap-2.5 rounded-full border border-sand/30 bg-ink/45 px-4 py-2.5 text-[0.72rem] font-semibold uppercase tracking-[0.1em] transition-colors hover:bg-sand hover:text-ink"
           >
             <span>{menuOpen ? 'Close' : 'Menu'}</span>
             <span className="relative block h-2.5 w-4" aria-hidden>
