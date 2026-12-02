@@ -35,11 +35,13 @@
  * Requires ffmpeg + ffprobe on the PATH (with libwebp, and libaom-av1 for the HD cuts).
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpus, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(ROOT, 'public', 'media', 'scroll-film');
@@ -104,15 +106,37 @@ const cuts = cutPair('', Math.min(SD_WIDTH, probe.width), 'webp');
 if (probe.width >= HD_MIN_SOURCE) cuts.push(...cutPair('-hd', Math.min(HD_WIDTH, probe.width), 'avif'));
 else console.log(`Source is ${probe.width} px wide – skipping the HD cuts (they need ${HD_MIN_SOURCE} px or more).`);
 
-/** Encoder arguments per format. */
-const ENCODE = {
-  webp: { filter: '', args: ['-c:v', 'libwebp', '-quality', String(quality), '-compression_level', '6'] },
-  // AVIF stores YUV: convert with BT.709 and say so in the file, or browsers would guess the matrix.
-  avif: {
-    filter: ',scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
-    args: ['-color_primaries', 'bt709', '-color_trc', 'iec61966-2-1', '-colorspace', 'bt709', '-color_range', 'tv', '-c:v', 'libaom-av1', '-still-picture', '1', '-crf', String(hdCrf), '-b:v', '0', '-cpu-used', '6', '-row-mt', '1'],
-  },
-};
+const FFMPEG = ['-v', 'error', '-y'];
+const WEBP = ['-c:v', 'libwebp', '-quality', String(quality), '-compression_level', '6'];
+// AVIF stores YUV: convert with BT.709 and say so in the file, or browsers would guess the matrix.
+const AVIF_FILTER = 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p';
+const AVIF = ['-color_primaries', 'bt709', '-color_trc', 'iec61966-2-1', '-colorspace', 'bt709', '-color_range', 'tv', '-c:v', 'libaom-av1', '-still-picture', '1', '-crf', String(hdCrf), '-b:v', '0', '-cpu-used', '6', '-threads', '2'];
+
+/** Writes one cut as numbered stills into `dir`. */
+async function extract(cut, dir, pattern) {
+  const frames = ['-i', input, '-vf', cut.filter, '-fps_mode', 'passthrough', '-start_number', '0'];
+  if (cut.format === 'webp') {
+    execFileSync('ffmpeg', [...FFMPEG, ...frames, ...WEBP, join(dir, `${pattern}.webp`)], { stdio: 'inherit' });
+    return;
+  }
+  // ffmpeg cannot write a numbered sequence of AVIF stills that browsers accept (each file comes out
+  // without its decoder configuration), so the frames go to lossless PNGs first and every still is
+  // then encoded as a file of its own, a few at a time.
+  const tmp = mkdtempSync(join(tmpdir(), 'scroll-film-'));
+  try {
+    execFileSync('ffmpeg', [...FFMPEG, ...frames, '-compression_level', '1', join(tmp, `${pattern}.png`)], { stdio: 'inherit' });
+    const todo = readdirSync(tmp).sort();
+    const run = promisify(execFile);
+    const worker = async () => {
+      for (let name = todo.pop(); name; name = todo.pop()) {
+        await run('ffmpeg', [...FFMPEG, '-i', join(tmp, name), '-vf', AVIF_FILTER, ...AVIF, join(dir, name.replace(/\.png$/, '.avif'))]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, cpus().length) }, worker));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 /* ---- Extract ------------------------------------------------------------------------------ */
 const digits = Math.max(3, String(count - 1).length);
@@ -134,14 +158,9 @@ const manifest = {
 
 for (const cut of cuts) {
   const dir = join(OUT_DIR, cut.name);
-  const enc = ENCODE[cut.format];
   mkdirSync(dir, { recursive: true });
   console.log(`Extracting ${count} ${cut.name} frames (${cut.width}×${cut.height}, ${cut.format}) …`);
-  execFileSync(
-    'ffmpeg',
-    ['-v', 'error', '-y', '-i', input, '-vf', cut.filter + enc.filter, '-fps_mode', 'passthrough', '-start_number', '0', ...enc.args, '-f', 'image2', join(dir, `%0${digits}d.${cut.format}`)],
-    { stdio: 'inherit' },
-  );
+  await extract(cut, dir, `%0${digits}d`);
   const files = readdirSync(dir);
   if (files.length !== count) {
     console.error(`Expected ${count} frames in ${dir} but ffmpeg wrote ${files.length}.`);

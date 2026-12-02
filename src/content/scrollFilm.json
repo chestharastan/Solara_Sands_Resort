@@ -1,5 +1,5 @@
 {
-  "version": "8d5ada4c",
+  "version": "46c1e93c",
   "count": 223,
   "digits": 3,
   "focusX": 0.6,
@@ -15,6 +15,18 @@
       "ext": "webp",
       "width": 432,
       "height": 720
+    },
+    "wide-hd": {
+      "dir": "/media/scroll-film/wide-hd",
+      "ext": "avif",
+      "width": 2560,
+      "height": 1440
+    },
+    "tall-hd": {
+      "dir": "/media/scroll-film/tall-hd",
+      "ext": "avif",
+      "width": 864,
+      "height": 1440
     }
   }
 }

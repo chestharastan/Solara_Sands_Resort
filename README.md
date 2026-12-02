@@ -99,6 +99,7 @@ src/three/governor.ts    ← adaptive quality (see below)
 
 * **Tiers** (`src/lib/device.ts`): `low` (reduced-motion, data-saver, weak hardware), `mid` (most phones/laptops), `high` (capable desktops). They set the island explorer's pixel-ratio cap, particle count, shadows and MSAA. The tier is also exposed as `<html data-tier>` so CSS can drop backdrop-blur and film grain.
 * **The scroll film scales down by itself**: the HD cut is only used where the standard one would look stretched, and never on data-saver or very weak hardware; data-saver or a 2G/3G connection loads every 8th frame, very weak hardware every 4th. Its canvas is the size of one frame (the compositor scales it up) and it repaints only when the picture changes.
+* **HD has to earn its place.** If the browser cannot show AVIF, if HD frames take too long to decode, or if the page cannot hold 20 fps while the HD film is scrubbed, the film switches to the standard cut for the rest of the tab's session.
 * **The film never decodes an image on the main thread while you scroll.** The frames around the playhead are decoded ahead of time into `ImageBitmap`s (every 2nd, 3rd … frame when scrolling fast) and the canvas paints whatever is ready; only about a dozen frames are held decoded at once.
 * **Pixel ratio** of the island explorer is capped by *both* the tier and the real `devicePixelRatio`.
 * **Adaptive governor** (`src/three/governor.ts`, island explorer): measures real frame times; if slow it lowers the pixel ratio first, then sheds shadows/particles; if fast it slowly recovers.

@@ -86,6 +86,13 @@ const MAX_DECODES = 4;
 const DECODED_BEHIND = 3;
 /** When scrolling fast, decode at most every Nth frame ahead. */
 const MAX_SKIP = 6;
+/** If HD frames take longer than this to decode on this machine, drop to the standard cut. */
+const HD_SLOW_DECODE_MS = 120;
+/** …and likewise if the page cannot hold 20 frames a second while the HD film is scrubbed. (Well clear
+ *  of the 30 fps that browsers cap animation at in low-power mode, which is not a reason to give up.) */
+const HD_SLOW_FRAME_MS = 50;
+/** Remembers, for this tab, that HD proved too heavy – a reload should not try it again. */
+const HD_OFF_KEY = 'solara:film-standard';
 
 /** How many frames to skip between the ones we download: 1 = the full film. */
 function detailFor(profile: DeviceProfile): number {
@@ -222,7 +229,21 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   let disposed = false;
   let visible = true;
   let painted = false; // at least one frame is on screen
-  let hdBroken = false; // this browser cannot show the HD cut's image format
+  // True once HD is ruled out here: the browser cannot show its image format, or it proved too heavy.
+  let hdBroken = false;
+  try {
+    hdBroken = sessionStorage.getItem(HD_OFF_KEY) === '1';
+  } catch {
+    // Storage can be blocked (private mode, sandboxed frames) – then we simply find out again.
+  }
+  const giveUpHd = () => {
+    hdBroken = true;
+    try {
+      sessionStorage.setItem(HD_OFF_KEY, '1');
+    } catch {
+      // see above
+    }
+  };
   let seq: Sequence | null = null; // the cut on screen
   let incoming: Sequence | null = null; // another cut, loading after the screen was turned or resized
 
@@ -264,6 +285,9 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
   /** Frames painted straight from their <img> (decoding ahead is unavailable or failed for them). */
   const direct = new Set<number>();
   let decodedAhead = 8;
+  // How long a frame takes to decode here (smoothed) – the measure of whether HD is affordable.
+  let decodeMs = 0;
+  let decodeSamples = 0;
 
   const releaseDecoded = () => {
     bitmaps.forEach((bmp) => bmp.close());
@@ -335,12 +359,20 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
       if (decoding.size >= limit) break;
       if (bitmaps.has(i) || decoding.has(i) || direct.has(i)) continue;
       decoding.add(i);
+      const began = performance.now();
       createImageBitmap(f[i]!).then(
         (bmp) => {
           if (disposed || seq !== owner) return bmp.close(); // the cut was swapped meanwhile
           decoding.delete(i);
           if (!visible) return bmp.close();
           bitmaps.set(i, bmp);
+          decodeMs += (performance.now() - began - decodeMs) / Math.min(++decodeSamples, 12);
+          if (decodeSamples >= 12 && decodeMs > HD_SLOW_DECODE_MS && owner.cut.endsWith('-hd')) {
+            // This machine cannot decode HD frames fast enough to follow the scroll. A soft picture
+            // that keeps up beats a sharp one that trails behind.
+            giveUpHd();
+            return onResize();
+          }
           decodeAhead();
           wake(); // it may be the frame the picture is waiting for
         },
@@ -414,12 +446,28 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
       container.classList.add('is-ready'); // fades the canvas in over the CSS sky
       markReady();
     }
+
+    if (import.meta.env.DEV) {
+      // Development only: lets a test see how closely the picture follows the scroll.
+      const stats = ((window as unknown as { __film?: Record<string, number | string> }).__film ??= { paints: 0, direct: 0, offSum: 0, offMax: 0 });
+      const off = b >= 0 ? 0 : Math.abs(current - a);
+      stats.paints = (stats.paints as number) + 1;
+      if (!bitmaps.has(a)) stats.direct = (stats.direct as number) + 1;
+      stats.offSum = (stats.offSum as number) + off;
+      stats.offMax = Math.max(stats.offMax as number, off);
+      stats.decodeMs = Math.round(decodeMs);
+      stats.cut = seq.cut;
+    }
   }
 
   /* ---- Render loop (runs only while something is changing) ---------------------------------- */
   let raf = 0;
   let running = false;
   let lastTick = 0;
+  // Frame pacing while the HD film is being scrubbed (see HD_SLOW_FRAME_MS).
+  let paceSum = 0;
+  let paceTicks = 0;
+  let slowSpells = 0;
 
   const tick = (now: number) => {
     const dt = Math.min(0.1, (now - lastTick) / 1000);
@@ -433,6 +481,21 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
       lastMove = now;
     }
     speed += (Math.abs(moved) - speed) * 0.3;
+
+    // Is the page keeping up? Judge only frames in which the film actually moved, a spell at a time;
+    // two slow spells in a row and HD is not worth it on this machine.
+    if (moved !== 0 && dt > 0 && seq?.cut.endsWith('-hd')) {
+      paceSum += dt;
+      if (++paceTicks === 40) {
+        slowSpells = paceSum / paceTicks > HD_SLOW_FRAME_MS / 1000 ? slowSpells + 1 : 0;
+        paceSum = paceTicks = 0;
+        if (slowSpells === 2) {
+          slowSpells = 0;
+          giveUpHd();
+          onResize();
+        }
+      }
+    }
 
     const resting = now - lastMove > REST_MS;
     const rest = resting && seq ? restFrame(target) : -1;
@@ -480,6 +543,7 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     releaseDecoded(); // they belonged to the other cut
     decoding.clear();
     direct.clear();
+    decodeMs = decodeSamples = 0;
     // Hold fewer of the big frames decoded: an HD frame is four times the memory of a standard one.
     const big = next.width * next.height > 1.5e6;
     decodedAhead = big ? (profile.isTouch ? 4 : 5) : profile.isTouch ? 6 : 8;
@@ -497,7 +561,7 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
         if (!ok) {
           if (self.cut.endsWith('-hd') && self.loaded === 0) {
             // The very first HD frame failed: most likely a browser without AVIF. Use the standard cut.
-            hdBroken = true;
+            giveUpHd();
             self.stop();
             if (self === seq) seq = null;
             if (self === incoming) incoming = null;
@@ -521,14 +585,15 @@ export function createScrollFilm({ container, zone, profile }: ScrollFilmOptions
     queueMicrotask(() => next.pump());
   };
 
-  const onResize = () => {
+  /** Re-check which cut this screen should have (after a resize, or when HD proved too heavy). */
+  function onResize() {
     const cut = wantedCut();
     if (incoming && incoming.cut !== cut) {
       incoming.stop();
       incoming = null;
     }
     if (seq && seq.cut !== cut && !incoming) mount(cut);
-  };
+  }
 
   /* ---- Wiring ------------------------------------------------------------------------------- */
   mount(wantedCut());
