@@ -150,7 +150,12 @@ body::after {
 }
 @media (min-width: 1024px) {
   .hero-title {
-    font-size: min(8.2vw, 18svh);
+    /* Side by side with the tagline + buttons, whose column does not get narrower with the
+       screen. So the wordmark may take only what is left of the row (100cqw – the row is a
+       size container in Hero.tsx): 28rem = that column (two buttons on one line, ≈25.2rem)
+       + the row gap (2.5rem), 7.05 = the width of "SOLARA SANDS" in em. This term is the
+       smallest only below ≈1310px; from there up the size is 8.2vw, as it always was. */
+    font-size: min(8.2vw, 18svh, (100cqw - 28rem) / 7.05);
   }
 }
 

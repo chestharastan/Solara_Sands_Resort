@@ -47,7 +47,8 @@ export default function Hero({ hotel, loaded, onReserve, onExplore }: { hotel: H
 
         {/* Everything else lives in the lower "sea" band so the resort stays clear. */}
         <motion.div style={{ scale }} className="mt-auto origin-bottom-left will-change-transform">
-          <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between lg:gap-10">
+          {/* A size container: from `lg` up, .hero-title sizes itself from this row's width (100cqw). */}
+          <div className="@container flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between lg:gap-10">
             <SplitReveal
               as="h1"
               when={loaded}
@@ -57,13 +58,14 @@ export default function Hero({ hotel, loaded, onReserve, onExplore }: { hotel: H
             />
 
             <motion.div
-              className="flex flex-col gap-5 lg:shrink-0 lg:items-end lg:pb-[0.9vw] lg:text-right"
+              className="flex flex-col gap-5 lg:items-end lg:pb-[0.9vw] lg:text-right"
               initial={{ opacity: 0, y: 30 }}
               animate={{ opacity: loaded ? 1 : 0, y: loaded ? 0 : 30 }}
               transition={{ delay: 0.9, duration: 1.1, ease: [0.16, 1, 0.3, 1] }}
             >
               <p className="serif-i max-w-[28ch] text-[clamp(1.2rem,1.7vw,1.7rem)] leading-[1.1] text-sand [text-shadow:0_1px_18px_rgba(7,12,17,0.55)]">{hotel.tagline}</p>
-              <div className="flex flex-wrap gap-2.5 lg:flex-nowrap lg:justify-end">
+              {/* Free to wrap, so a longer hotel name squeezes this column before anything is pushed off-screen. */}
+              <div className="flex flex-wrap gap-2.5 lg:justify-end">
                 <button onClick={onReserve} className="btn">
                   Reserve a stay
                   <span className="btn-arrow"><ArrowUpRight className="h-3.5 w-3.5" /></span>
