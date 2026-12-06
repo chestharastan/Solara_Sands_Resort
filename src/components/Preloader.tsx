@@ -11,7 +11,7 @@ import { lockScroll } from '../lib/scroll';
 /**
  * Intro curtain. A sun climbs over a horizon line while a counter runs to 100.
  *
- * `ready` flips true once the film's first frame is on screen and fonts are
+ * `ready` flips true once the arrival film can be scrubbed and fonts are
  * loaded; until then the counter eases towards ~92% and waits (so it never lies
  * about being finished). A minimum on-screen time avoids a distracting flash on
  * fast connections. All per-frame work writes to the DOM directly (no React state).

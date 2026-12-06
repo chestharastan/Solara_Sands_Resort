@@ -1,0 +1,57 @@
+{
+  "version": "1300b4b9",
+  "frames": 223,
+  "fps": 24,
+  "duration": 9.2917,
+  "focusX": 0.6,
+  "sources": {
+    "720": {
+      "src": "/media/film/arrival-720.mp4",
+      "width": 1280,
+      "height": 720,
+      "bytes": 4028168
+    },
+    "1080": {
+      "src": "/media/film/arrival-1080.mp4",
+      "width": 1920,
+      "height": 1080,
+      "bytes": 7197324
+    },
+    "1440": {
+      "src": "/media/film/arrival-1440.mp4",
+      "width": 2560,
+      "height": 1440,
+      "bytes": 10721775
+    }
+  },
+  "posters": {
+    "first": [
+      {
+        "src": "/media/film/first-1280.webp",
+        "width": 1280
+      },
+      {
+        "src": "/media/film/first-1920.webp",
+        "width": 1920
+      },
+      {
+        "src": "/media/film/first-2560.webp",
+        "width": 2560
+      }
+    ],
+    "last": [
+      {
+        "src": "/media/film/last-1280.webp",
+        "width": 1280
+      },
+      {
+        "src": "/media/film/last-1920.webp",
+        "width": 1920
+      },
+      {
+        "src": "/media/film/last-2560.webp",
+        "width": 2560
+      }
+    ]
+  }
+}

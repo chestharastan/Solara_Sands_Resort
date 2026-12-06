@@ -13,9 +13,9 @@ import MediaSlot from '../ui/MediaSlot';
 
 /**
  * A DAY AT SOLARA (Persepolis-style chaptered storytelling)
- * The stage is pinned for CHAPTERS_VH screens. Scrolling carries the film behind
- * it through the day and swaps the chapter card; clicking the rail jumps to
- * that moment of the day. Edit the copy/media here – nothing else is coupled.
+ * The stage is pinned for CHAPTERS_VH screens. Scrolling carries the picture
+ * behind it through the day (its grade follows the clock) and swaps the chapter
+ * card; clicking the rail jumps to that moment of the day. Edit the copy/media here – nothing else is coupled.
  */
 interface Chapter {
   phase: string;

@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Enlarge a low-resolution clip before it is turned into the scroll film.
+"""Enlarge a low-resolution clip before it is turned into the hero film.
 
 AI video tools usually export 1280x720, which looks soft stretched over a large or high-density
 screen. This script enlarges every frame with Real-ESRGAN ("general-x4v3", the small, fast model)
-and writes them as PNGs that scripts/build-scroll-film.mjs can read directly:
+and writes them as PNGs that scripts/build-hero-film.mjs can read directly:
 
     python3 scripts/upscale-frames.py clip.mp4 upscaled/ --end 222
     npm run film -- "upscaled/%03d.png" --focus=0.6
-    python3 scripts/build-film-flow.py
 
 Setup (once):
 

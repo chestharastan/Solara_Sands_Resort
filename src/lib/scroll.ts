@@ -10,33 +10,14 @@ import { getDevice } from './device';
  * Smooth scrolling (Lenis) + a few helpers so the rest of the app never touches
  * `window.scrollTo` directly (which would fight the smoothing).
  *
- * Lenis only eases the *stepped* wheel of a classic mouse, whose notches would otherwise make the
- * page (and the film behind it) jump. Trackpads, Magic Mice and touch screens already scroll in
- * fine, continuous steps with their own momentum; easing those a second time only makes the page
- * trail behind the fingers, so they stay native. It is skipped entirely when the visitor prefers
- * reduced motion.
+ * Lenis eases wheel and trackpad input, which is also what carries the hero film smoothly from
+ * frame to frame: the page glides to where you scrolled instead of jumping there. Touch scrolling
+ * stays native, which is what you want on phones: native momentum, no hijacked gestures.
+ * It is skipped entirely when the visitor prefers reduced motion.
  */
 
 let lenis: Lenis | null = null;
 let wake: () => void = () => {};
-
-/**
- * Does this wheel event come from a device that scrolls in fine, continuous steps (trackpad, Magic
- * Mouse, precision touchpad) rather than a notched mouse wheel? Browsers do not say, but a notched
- * wheel reports whole lines, or `wheelDelta` in multiples of 120; continuous devices report pixels.
- */
-let lastFineAt = 0;
-function isFineScroll(event: WheelEvent): boolean {
-  const legacy = (event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
-  const notched = event.deltaMode !== 0 || (legacy !== undefined && legacy !== 0 && Math.abs(legacy) % 120 === 0);
-  // A continuous gesture can momentarily look like a notch (a delta that happens to be 120): stick
-  // with what the last quarter of a second said.
-  if (!notched || event.timeStamp - lastFineAt < 250) {
-    lastFineAt = event.timeStamp;
-    return true;
-  }
-  return false;
-}
 
 /**
  * Lenis normally runs its own requestAnimationFrame loop forever (~60 wake-ups/s even when nothing moves,
@@ -50,13 +31,6 @@ export function initSmoothScroll(): () => void {
     lerp: 0.1,
     wheelMultiplier: 0.95,
     // Touch stays native (default); nested scrollers opt out with data-lenis-prevent.
-    virtualScroll: ({ event }) => {
-      if (event.type !== 'wheel' || !isFineScroll(event as WheelEvent)) return true;
-      // Leave this one to the browser. If Lenis was still gliding (a jump link, an earlier mouse
-      // wheel), stop that first so the two do not fight over the scroll position.
-      if (instance.isScrolling === 'smooth' && !instance.isStopped) instance.scrollTo(instance.actualScroll, { immediate: true, force: true });
-      return false;
-    },
   });
   lenis = instance;
 

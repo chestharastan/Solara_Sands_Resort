@@ -13,7 +13,7 @@ import CountUp from '../ui/CountUp';
 /**
  * Story – a pinned manifesto. The section is STORY_VH screens tall but its
  * content is `sticky`, so the text stays put while you scroll and each word
- * "lights up" in turn. Behind it the film is flying in over the beach.
+ * "lights up" in turn. Behind it is the film's final shot, at the pool.
  *
  * Perf note: the word highlight is ONE scroll listener that writes `opacity`
  * to N spans directly – no React state, no layout reads.
@@ -51,8 +51,8 @@ export default function Story({ hotel, rooms, reviews }: { hotel: Hotel; rooms: 
   return (
     <section id="story" ref={ref} className="relative" style={{ height: `${STORY_VH * 100}svh` }} aria-label="About the resort">
       <motion.div style={{ opacity: fade }} className="sticky top-0 flex h-[100svh] items-start px-[var(--gutter)] pt-[16svh] md:pt-[20svh]">
-        {/* Dims the film while the statement is pinned: this stretch flies over white sand and the copy is
-            sand-coloured. It overshoots the pinned box so no edge shows when a phone's URL bar collapses. */}
+        {/* Dims the picture while the statement is pinned, so the sand-coloured copy reads over it. It
+            overshoots the pinned box so no edge shows when a phone's URL bar collapses. */}
         <div aria-hidden className="pointer-events-none absolute inset-x-0 -inset-y-[25svh] bg-[linear-gradient(to_bottom,rgba(7,12,17,0.36),rgba(7,12,17,0.6))]" />
         <motion.div style={{ scale }} className="relative mx-auto w-full max-w-[84rem] origin-top will-change-transform">
           <p className="eyebrow mb-6 flex items-center gap-3 !text-sand/80 md:mb-10">

@@ -254,8 +254,8 @@ body::after {
 [data-tier="low"] .glass,
 [data-touch="true"] .glass,
 #scene-zone .glass {
-  /* Backdrop blur is re-computed for every frame of whatever moves behind it. Over the film that is
-     every frame of a scroll, on every device – and on weak GPUs it is too much anywhere. */
+  /* Backdrop blur is re-computed for every frame of whatever moves behind it – too much for weak
+     GPUs anywhere, and not worth it over the film on any device. */
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: rgba(10, 16, 22, 0.84);
@@ -267,8 +267,8 @@ body::after {
 
 /* ==========================================================================
    FILM BACKDROP
-   One fixed canvas behind the scene zone, scrubbed by scroll. It is hidden
-   (and stops painting) as soon as the zone leaves the viewport.
+   One fixed layer behind the scene zone: stills, the scroll-scrubbed film over
+   them, and the time-of-day grade. Hidden as soon as the zone leaves the viewport.
    ========================================================================== */
 .scene-backdrop {
   position: fixed;
@@ -291,19 +291,35 @@ body::after {
     radial-gradient(60% 40% at 30% 62%, rgba(255, 220, 170, 0.55), transparent 70%),
     linear-gradient(to bottom, var(--sky-top) 0%, var(--sky-mid) 58%, var(--sky-bot) 100%);
 }
-/* The canvas is the size of one film frame; `cover` lets the compositor scale it to the screen. */
-.film-canvas {
+/* Stills and film share one box, so the slow drift of the final shot moves them together. */
+.film-stage {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 55%;
+}
+.film-still,
+.film-video {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
   object-fit: cover;
-  opacity: 0;
-  transition: opacity 1.4s ease;
 }
-.scene-backdrop.is-ready .film-canvas {
+.film-video {
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+.scene-backdrop.is-ready .film-video {
   opacity: 1;
+}
+/* The grade: whatever colour SceneBackdrop sets here is multiplied with the picture beneath. */
+.film-grade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+  background: #ffd9b8;
 }
 /* Upright screens: the hero headline lands on the white beach, so the lower half of the film is
    shaded while the hero is on screen (SceneBackdrop fades it out as you scroll away). */
@@ -320,7 +336,7 @@ body::after {
     display: block;
   }
 }
-/* Legibility scrim over the film (painted after the canvas, no extra element). */
+/* Legibility scrim over the film (painted last, no extra element). */
 .scene-backdrop::after {
   content: "";
   position: absolute;

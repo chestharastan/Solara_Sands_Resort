@@ -13,17 +13,24 @@ import { SplitReveal } from '../ui/Reveal';
 import ClockReadout from '../scene/ClockReadout';
 
 /**
- * Hero – transparent, so the film's opening shot (graded as sunrise) shows through.
- * Scrolling away "zooms" the headline towards the viewer while it fades, which
- * sells the fly-in happening in the film behind it.
+ * Hero – pinned while the arrival film plays behind it. The section is HERO_VH screens tall but its
+ * content is `sticky`: the page stays put, and scrolling runs the film from the open sea to the
+ * pool (see lib/timeline.ts). The headline "zooms" towards the viewer and clears away early so the
+ * film has the screen to itself; a thin line along the foot shows how far through it you are.
  */
 export default function Hero({ hotel, loaded, onReserve, onExplore }: { hotel: Hotel; loaded: boolean; onReserve: () => void; onExplore: () => void }) {
   const ref = useRef<HTMLElement>(null);
   const k = motionScale();
-  const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end start'] });
-  const scale = useTransform(scrollYProgress, [0, 1], [1, 1 + 0.35 * k]);
-  const opacity = useTransform(scrollYProgress, [0, 0.75], [1, 0]);
-  const y = useTransform(scrollYProgress, [0, 1], [0, 140 * k]);
+  // 0 → 1 across the pinned stretch, i.e. across the film.
+  const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end end'] });
+  // (Each range runs all the way to 1: where the browser drives these from the scroll position
+  // itself, a range that stops early is completed with the element's resting value – the headline
+  // would fade back in.)
+  const scale = useTransform(scrollYProgress, [0, 0.3, 1], [1, 1 + 0.2 * k, 1 + 0.2 * k]);
+  const opacity = useTransform(scrollYProgress, [0, 0.08, 0.3, 1], [1, 1, 0, 0]);
+  const y = useTransform(scrollYProgress, [0, 0.3, 1], [0, 60 * k, 60 * k]);
+  // Faded-out buttons must not catch clicks meant for nothing.
+  const pointerEvents = useTransform(opacity, (o) => (o > 0.15 ? 'auto' : 'none'));
 
   // "Solara Sands Resort" → big "Solara Sands" + serif "Resort"
   const m = hotel.name.match(/^(.*?)\s+(resort|hotel|villas?|lodge)$/i);
@@ -32,8 +39,9 @@ export default function Hero({ hotel, loaded, onReserve, onExplore }: { hotel: H
   const place = hotel.address.split(',').slice(0, 2).join(' · ');
 
   return (
-    <section id="home" ref={ref} className="relative [overflow:clip]" style={{ height: `${HERO_VH * 100}svh` }} aria-label="Welcome">
-      <motion.div style={{ opacity, y }} className="absolute inset-0 flex flex-col px-[var(--gutter)] pb-5 pt-24 md:pb-7 md:pt-28">
+    <section id="home" ref={ref} className="relative" style={{ height: `${HERO_VH * 100}svh` }} aria-label="Welcome">
+      <div className="sticky top-0 h-[100svh] [overflow:clip]">
+      <motion.div style={{ opacity, y, pointerEvents }} className="absolute inset-0 flex flex-col px-[var(--gutter)] pb-5 pt-24 md:pb-7 md:pt-28">
         {/* HUD row – sits in the sky */}
         <motion.div
           className="flex items-start justify-between gap-6 [text-shadow:0_1px_12px_rgba(7,12,17,0.5)]"
@@ -90,6 +98,12 @@ export default function Hero({ hotel, loaded, onReserve, onExplore }: { hotel: H
           <span className="eyebrow hidden items-center gap-2 !text-sand/85 sm:flex"><ArrowDown className="h-3.5 w-3.5" aria-hidden /> 01 / 09</span>
         </motion.div>
       </motion.div>
+
+      {/* How far through the film: a line along the foot */}
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-sand/15">
+        <motion.div style={{ scaleX: scrollYProgress }} className="h-full origin-left bg-sun" />
+      </div>
+      </div>
     </section>
   );
 }

@@ -4,29 +4,40 @@
  */
 
 /**
- * The scroll "story" – one place that defines how the page maps to the film behind it.
+ * The scroll "story" – one place that defines how the page maps to what plays behind it.
  *
- * The first three sections (Hero → Story → Day chapters) live in a single tall
- * "scene zone". While the visitor scrolls through it a *fixed* canvas scrubs the
- * arrival film (src/film/scrollFilm.ts) from its first frame to its last, and the
- * time of day defined below grades it from sunrise to moonlight.
+ * The first three sections (Hero → Story → Day chapters) live in a single tall "scene zone" with
+ * one fixed backdrop:
  *
- * Section heights are expressed in viewport heights (vh) and shared between the
- * layout (CSS) and the film/time maths (JS) so they can never drift apart.
- * To lengthen a chapter, change the numbers here – nothing else.
+ *   • HERO  – pinned for FILM_VH screens of scrolling while the arrival film plays from its first
+ *             frame to its last (src/film/heroFilm.ts). The whole film in a short stretch of
+ *             scrolling is what makes it feel like video rather than a slideshow: every small
+ *             movement of the page moves several frames.
+ *   • STORY and DAY CHAPTERS – scroll over the film's final shot, which is graded by the time of
+ *             day defined below (sunrise → moonlight).
+ *
+ * Section heights are expressed in viewport heights (vh) and shared between the layout (CSS) and
+ * the film/time maths (JS) so they can never drift apart. To lengthen a chapter, change the
+ * numbers here – nothing else.
  */
 
-export const HERO_VH = 1;
+/** Screens of scrolling the film takes. Phones scroll in shorter flicks, so they get a shorter run. */
+export const FILM_VH = typeof window !== 'undefined' && window.innerWidth < 768 ? 1.2 : 1.7;
+export const HERO_VH = 1 + FILM_VH;
 export const STORY_VH = 2.6;
 export const CHAPTERS_VH = 4.2;
 
 /** Scroll distance (in vh) the zone can travel: total height minus the final screen. */
-const TRAVEL = STORY_VH + CHAPTERS_VH;
+const TRAVEL = FILM_VH + STORY_VH + CHAPTERS_VH;
 
 /** Progress (0‥1 across the zone) at which each stage begins/ends. */
+export const P_FILM_END = FILM_VH / TRAVEL;
 export const P_HERO_END = HERO_VH / TRAVEL;
 export const P_STORY_END = (HERO_VH + STORY_VH) / TRAVEL;
 const CHAPTER_SPAN = 1 - P_STORY_END;
+
+/** Position in the film (0 = first frame, 1 = last) for a zone progress. */
+export const filmFromProgress = (p: number) => Math.min(1, Math.max(0, p / P_FILM_END));
 
 export const CHAPTER_COUNT = 4;
 
@@ -51,7 +62,8 @@ export function chapterAt(p: number): number {
  */
 const TOD_ANCHORS: Array<[number, number]> = [
   [0, 0.17], // hero: the sun is just clearing the horizon
-  [P_HERO_END, 0.2],
+  [P_FILM_END, 0.22], // the film has arrived at the pool
+  [P_HERO_END, 0.24],
   [P_STORY_END, 0.32],
   [chapterCenter(0), 0.38],
   [chapterCenter(1), 0.5],
@@ -167,10 +179,10 @@ export function samplePalette(tod: number): Palette {
 /* -------------------------------------------------------------------------- */
 
 /**
- * The arrival film was shot in soft daylight. To carry it through a whole day it is *multiplied* by
- * a colour that depends on the time: white leaves the footage untouched (midday), a warm tint reads
- * as sunrise or golden hour, a dark blue as moonlight. One [tod, colour] pair per key; set every
- * colour to #ffffff to show the footage exactly as it was shot.
+ * The arrival film was shot in soft daylight. To carry it through a whole day a colour is laid over
+ * it and *multiplied* with it: white leaves the footage untouched (midday), a warm tint reads as
+ * sunrise or golden hour, a dark blue as moonlight. One [tod, colour] pair per key; set every colour
+ * to #ffffff to show the footage exactly as it was shot.
  */
 const GRADE: Array<[number, RGB]> = [
   [0.0, hex('#2a3660')], // before dawn (the intro starts near here)

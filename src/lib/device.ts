@@ -6,7 +6,7 @@
 /**
  * Device profiling.
  *
- * Everything heavy on this site (the scroll film, the WebGL island, smooth scroll, backdrop blur,
+ * Everything heavy on this site (the WebGL island, smooth scroll, backdrop blur,
  * shadow maps) is gated by the *tier* computed here, so a mid-range phone and a
  * gaming desktop both get a smooth experience rather than the same one.
  *
@@ -24,8 +24,6 @@ export interface DeviceProfile {
   reducedMotion: boolean;
   /** Data-saver is on, or the connection reports itself as 2G/3G – download less. */
   saveData: boolean;
-  /** Very little memory or very few cores, whatever the GPU can do. */
-  lowPower: boolean;
   webgl: boolean;
   /** Upper bound for renderer.setPixelRatio – the governor can go lower at runtime. */
   maxDpr: number;
@@ -69,7 +67,7 @@ export function getDevice(): DeviceProfile {
   const tierCap = tier === 'high' ? 2 : tier === 'mid' ? (isTouch ? 1.35 : 1.5) : 1;
   const maxDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, tierCap));
 
-  cached = { tier, isTouch, isSmallScreen, reducedMotion, saveData, lowPower, webgl, maxDpr };
+  cached = { tier, isTouch, isSmallScreen, reducedMotion, saveData, webgl, maxDpr };
   return cached;
 }
 
